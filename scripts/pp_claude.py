@@ -1,0 +1,504 @@
+"""Read Claude Code transcripts (~/.claude/projects/**/*.jsonl) into Pairprint sessions."""
+from __future__ import annotations
+
+import functools
+import json
+import os
+import re
+import zlib
+from collections import Counter
+
+from pp_common import (BUILTIN_COMMANDS, EDIT_TOOLS, INSTRUCTION_FILE_RX, PARALLEL_TOOLS, SHELL_TOOLS,
+                       UI_CHECK_TOOL_RX, classify_command, clip, is_internal, is_scratch, is_sensitive, parse_ts,
+                       patch_counts, weakens, weakens_command)
+
+INJECT_RX = re.compile(r"<(system-reminder|browser_instruction|ide_selection|ide_opened_file|ide_diagnostics|user-prompt-submit-hook|local-command-caveat|command-message|command-name|command-args|local-command-stdout)>.*?</\1>", re.S)
+CMD_NAME_RX = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>")
+CMD_ARGS_RX = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+BASH_IN_RX = re.compile(r"<bash-input>(.*?)</bash-input>", re.S)
+BASH_ERR_RX = re.compile(r"<bash-stderr>(.*?)</bash-stderr>", re.S)
+EXIT_RX = re.compile(r"^\s*(Exit code|exit code:?)\s*([1-9]\d*)", re.M)
+REJECT_TEXT = "doesn't want to proceed with this tool use"
+SAID_RX = re.compile(r"the user said:\s*(.+)$", re.S | re.I)
+ANSWER_RX = re.compile(r'"([^"]{1,300})"\s*=\s*"([^"]{1,600})"')
+FORMATTER_RX = re.compile(r"git (checkout|switch|pull|merge|rebase|stash|reset|restore|cherry-pick|am)\b|prettier|black\b|ruff format|eslint --fix|gofmt|cargo fmt|npm (i|install|ci)\b|pnpm i|yarn install|sed -i|codemod", re.I)
+PERSON_SOURCES = {"user_temporary", "user_permanent", "user", "user_session", "user_always", "user_once", "user_reject"}
+CHECK_INSTRUCTION_RX = re.compile(r"(run|always|must|before (you )?(commit|finish|push|say)|after (each|every|any) (change|edit)).{0,80}\b(tests?|pytest|jest|vitest|lint|typecheck|type-check|tsc|mypy|ruff|eslint|build|check)", re.I | re.S)
+
+_instr_cache: dict[str, tuple[bool, bool]] = {}
+
+
+def find_root(arg: str | None = None) -> str | None:
+    cands = [arg] if arg else []
+    env = os.environ.get("CLAUDE_CONFIG_DIR")
+    if env:
+        cands.append(os.path.join(env, "projects"))
+    cands.append(os.path.expanduser("~/.claude/projects"))
+    for c in cands:
+        if c and os.path.isdir(c):
+            return c
+    return None
+
+
+def _mentions_checks(paths: list[str]) -> bool:
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                if CHECK_INSTRUCTION_RX.search(fh.read(200_000)):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def standing_check_files(session_file: str | None, tool: str) -> bool:
+    """User-level instructions and the project's memory files are standing rules too."""
+    home = os.path.expanduser("~")
+    files = [os.path.join(home, ".claude", "CLAUDE.md")] if tool == "claude-code" else [os.path.join(home, ".codex", "AGENTS.md")]
+    if session_file and tool == "claude-code":
+        mem = os.path.join(os.path.dirname(session_file), "memory")
+        if os.path.isdir(mem):
+            files += [os.path.join(mem, f) for f in os.listdir(mem) if f.endswith(".md")]
+    key = "|".join(files)
+    if key not in _instr_cache:
+        _instr_cache[key] = (True, _mentions_checks(files))
+    return _instr_cache[key][1]
+
+
+def instruction_file(cwd: str) -> tuple[bool, bool]:
+    """(repo has an instruction file, that file tells the agent to run checks)."""
+    if not cwd:
+        return False, False
+    if cwd in _instr_cache:
+        return _instr_cache[cwd]
+    found, checks = False, False
+    d = cwd
+    home = os.path.normcase(os.path.abspath(os.path.expanduser("~")))
+    for _ in range(4):
+        if os.path.normcase(os.path.abspath(d)) == home:
+            break
+        for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md", ".cursorrules", os.path.join(".github", "copilot-instructions.md"),
+                     os.path.join(".claude", "CLAUDE.md"), "CLAUDE.local.md"):
+            p = os.path.join(d, name)
+            if os.path.isfile(p):
+                found = True
+                try:
+                    with open(p, encoding="utf-8", errors="replace") as fh:
+                        if CHECK_INSTRUCTION_RX.search(fh.read(200_000)):
+                            checks = True
+                except OSError:
+                    pass
+        if os.path.isdir(os.path.join(d, ".cursor", "rules")):
+            found = True
+        if os.path.isdir(os.path.join(d, ".git")):
+            break
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    _instr_cache[cwd] = (found, checks)
+    return found, checks
+
+
+def _content(content):
+    if isinstance(content, str):
+        return content, 0, False, []
+    texts, imgs, results = [], 0, []
+    for b in content or []:
+        if not isinstance(b, dict):
+            continue
+        t = b.get("type")
+        if t == "text":
+            texts.append(b.get("text") or "")
+        elif t in ("image", "document"):
+            imgs += 1
+        elif t == "tool_result":
+            results.append(b)
+    return "\n".join(texts), imgs, bool(results), results
+
+
+def _result_text(block) -> str:
+    c = block.get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
+    return ""
+
+
+def _is_human(e) -> bool:
+    o = e.get("origin")
+    if isinstance(o, dict):
+        return o.get("kind") == "human"
+    to = e.get("turnOrigin")
+    if to is not None:
+        return to == "human"
+    ps = e.get("promptSource")
+    if ps is not None:
+        return ps == "typed"
+    return True
+
+
+@functools.lru_cache(maxsize=512)
+def custom_skill(name: str, cwd: str | None) -> bool:
+    """A skill or command the person wrote or installed themselves: one in their own or the project's .claude folder."""
+    name = (name or "").strip().lstrip("/")
+    if not name or ":" in name:
+        return False
+    roots = [os.path.join(os.path.expanduser("~"), ".claude")] + ([os.path.join(cwd, ".claude")] if cwd else [])
+    return any(os.path.isfile(os.path.join(r, "skills", name, "SKILL.md")) or os.path.isfile(os.path.join(r, "commands", name + ".md"))
+               for r in roots)
+
+
+def _tool_event(t, block, cwd):
+    name = block.get("name") or ""
+    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+    ev = {"k": "tool", "t": t, "name": name, "add": 0, "rem": 0, "err": False, "by": None, "rejected": False}
+    if name in SHELL_TOOLS:
+        cmd = str(inp.get("command") or "")
+        ev["cmd"] = clip(cmd, 300)
+        ev["cls"] = classify_command(cmd, cwd)
+        if weakens_command(cmd, ev["cls"]):
+            ev["weaken"] = True
+    elif name in EDIT_TOOLS:
+        path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+        ev["file"] = path
+        ev["scratch"] = is_internal(path)
+        ev["sensitive"] = is_sensitive(path)
+        ev["instr"] = bool(INSTRUCTION_FILE_RX.search(path))
+        if name == "NotebookEdit":
+            ev["add"] = len(str(inp.get("new_source") or "").splitlines())
+    elif name in PARALLEL_TOOLS:
+        ev["parallel"] = True
+    elif name == "Skill":
+        ev["skill"] = str(inp.get("skill") or inp.get("command") or "")
+        ev["skill_custom"] = custom_skill(ev["skill"], cwd)
+    elif name == "ExitPlanMode":
+        ev["plan"] = True
+    elif UI_CHECK_TOOL_RX.search(name):
+        ev["cls"] = "build"
+        ev["cmd"] = name
+    return ev
+
+
+def _fill_result(ev, block, e):
+    text = _result_text(block)
+    tur = e.get("toolUseResult")
+    pd = e.get("permissionDecision") if isinstance(e.get("permissionDecision"), dict) else {}
+    src = pd.get("source")
+    if src in PERSON_SOURCES:
+        ev["by"] = "person"
+    elif src:
+        ev["by"] = "settings"
+    kind = e.get("toolDenialKind")
+    if REJECT_TEXT in text and (kind in (None, "user-rejected") or src == "user_reject"):
+        ev["rejected"] = True
+        ev["by"] = "person"
+        m = SAID_RX.search(text)
+        return ("reject_reason", m.group(1).strip()) if m else None
+    if kind == "interrupted":
+        ev["interrupted"] = True
+        return None
+    ev["err"] = bool(block.get("is_error")) or bool(EXIT_RX.match(text or ""))
+    if e.get("sandboxed"):
+        ev["sandbox"] = True
+    if isinstance(tur, dict):
+        if tur.get("interrupted"):
+            ev["interrupted"] = True
+        patch = tur.get("structuredPatch")
+        if isinstance(patch, list) and patch:
+            lines = []
+            for h in patch:
+                if isinstance(h, dict):
+                    lines.extend(h.get("lines") or [])
+            a, r, added, removed = patch_counts(lines)
+            ev["add"], ev["rem"] = a, r
+            ev["weaken"] = ev.get("weaken") or weakens(added, removed)
+        elif tur.get("type") == "create" and isinstance(tur.get("content"), str):
+            ev["add"] = len(tur["content"].splitlines())
+        if tur.get("userModified"):
+            ev["user_mod"] = True
+        if "plan" in tur and ev.get("name") == "ExitPlanMode":
+            ev["plan_ok"] = text.lower().startswith("user has approved")
+    elif ev.get("name") == "ExitPlanMode" and text.lower().startswith("user has approved"):
+        ev["plan_ok"] = True
+    if ev.get("name") == "AskUserQuestion" and not ev["err"]:
+        answers = ANSWER_RX.findall(text)
+        if answers:
+            return ("answer", "\n".join(f"{q.strip()}: {a.strip()}" for q, a in answers))
+    return None
+
+
+def read_session(path: str, cutoff: float | None = None) -> dict | None:
+    rows, bad = [], 0
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    bad += 1
+                    continue
+                if isinstance(e, dict):
+                    rows.append(e)
+    except OSError:
+        return None
+    sid = next((e.get("sessionId") for e in rows if e.get("sessionId")), os.path.splitext(os.path.basename(path))[0])
+    cwds = Counter(e.get("cwd") for e in rows if e.get("cwd"))
+    cwd = cwds.most_common(1)[0][0] if cwds else ""
+    entry = next((e.get("entrypoint") for e in rows if e.get("entrypoint")), None)
+    branch = next((e.get("gitBranch") for e in reversed(rows) if e.get("gitBranch")), None)
+    session = {"id": sid, "tool": "claude-code", "file": path, "cwd": cwd, "entrypoint": entry, "branch": branch,
+               "script": bool(entry and str(entry).startswith("sdk")), "events": [], "bad_lines": bad,
+               "integrity": {"out_of_order": 0, "no_request_id": 0, "missing_parent": 0}}
+    if session["script"]:
+        return session
+    instr, standing = instruction_file(cwd)
+    session["instruction_file"] = instr
+    session["standing_checks"] = standing or standing_check_files(path, "claude-code")
+    events = session["events"]
+    tools: dict[str, dict] = {}
+    uuids = {e.get("uuid") for e in rows if e.get("uuid")}
+    last_agent_text, last_agent_t, prev_t = "", None, None
+    shell_since_human: list[str] = []
+    mode = None
+    row_no = 0
+    pending_bash = None
+
+    def human(t, text, via, raw="", imgs=0, cmd=None, att_file=False):
+        events.append({"k": "human", "t": t, "id": f"{sid[:8]}{zlib.crc32(path.encode()) & 0xffff:04x}-{row_no:05d}", "via": via, "text": text.strip(),
+                       "sel": "<ide_selection>" in raw, "open_file": "<ide_opened_file>" in raw, "img": imgs,
+                       "att_file": att_file, "cmd": cmd, "mode": mode, "prev_agent": clip(last_agent_text[-600:], 600),
+                       "since_agent": (t - last_agent_t) if (t and last_agent_t) else None})
+        shell_since_human.clear()
+
+    for row_no, e in enumerate(rows):
+        t = parse_ts(e.get("timestamp"))
+        if t is not None:
+            if prev_t is not None and t < prev_t - 5:
+                session["integrity"]["out_of_order"] += 1
+            prev_t = t if prev_t is None else max(prev_t, t)
+        if cutoff and t is not None and t < cutoff:
+            continue
+        pu = e.get("parentUuid")
+        if pu and pu not in uuids and not e.get("logicalParentUuid"):
+            session["integrity"]["missing_parent"] += 1
+        if e.get("isSidechain"):
+            continue
+        typ = e.get("type")
+        if e.get("permissionMode"):
+            mode = e.get("permissionMode")
+        if typ == "assistant":
+            msg = e.get("message") or {}
+            if not e.get("requestId") and msg.get("model") not in ("<synthetic>", None):
+                session["integrity"]["no_request_id"] += 1
+            for b in msg.get("content") or []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "text" and b.get("text"):
+                    last_agent_text = b["text"]
+                elif b.get("type") == "tool_use":
+                    ev = _tool_event(t, b, cwd)
+                    tools[b.get("id")] = ev
+                    events.append(ev)
+                    if ev.get("cmd"):
+                        shell_since_human.append(ev["cmd"])
+            if t:
+                last_agent_t = t
+        elif typ == "user":
+            if e.get("isMeta") or e.get("isCompactSummary") or e.get("isVisibleInTranscriptOnly"):
+                continue
+            msg = e.get("message") or {}
+            text, imgs, has_results, results = _content(msg.get("content"))
+            if has_results:
+                for b in results:
+                    ev = tools.get(b.get("tool_use_id"))
+                    if ev is None:
+                        continue
+                    if t:
+                        ev["t_end"] = t
+                    got = _fill_result(ev, b, e)
+                    if got:
+                        human(t, got[1], got[0], raw=got[1])
+                continue
+            raw = text
+            stripped = raw.strip()
+            if stripped.startswith("[Request interrupted by user"):
+                events.append({"k": "interrupt", "t": t})
+                continue
+            m = BASH_IN_RX.search(raw)
+            if m:
+                cmd = m.group(1).strip()
+                pending_bash = {"k": "human_cmd", "t": t, "cmd": clip(cmd, 300), "cls": classify_command(cmd, cwd), "err": False}
+                events.append(pending_bash)
+                continue
+            if "<bash-stdout>" in raw or "<bash-stderr>" in raw:
+                if pending_bash is not None:
+                    errm = BASH_ERR_RX.search(raw)
+                    if errm and errm.group(1).strip():
+                        pending_bash["err"] = True
+                    pending_bash = None
+                continue
+            cm = CMD_NAME_RX.search(raw)
+            if cm:
+                name = cm.group(1) if cm.group(1).startswith("/") else "/" + cm.group(1)
+                am = CMD_ARGS_RX.search(raw)
+                args = am.group(1).strip() if am else ""
+                if name == "/clear":
+                    events.append({"k": "clear", "t": t})
+                elif name.split(":")[0] not in BUILTIN_COMMANDS:
+                    human(t, args, "command", raw=raw, imgs=imgs, cmd=name)
+                continue
+            if stripped.startswith(("<local-command-stdout>", "<local-command-caveat>", "Caveat:", "<task-notification>",
+                                    "This session is being continued from a previous conversation")):
+                continue
+            if not _is_human(e):
+                continue
+            clean = INJECT_RX.sub("", raw).strip()
+            if not clean and not imgs and "<ide_selection>" not in raw:
+                continue
+            human(t, clean, "prompt", raw=raw, imgs=imgs)
+        elif typ == "attachment":
+            a = e.get("attachment") or {}
+            at = a.get("type")
+            if at == "edited_text_file":
+                fn = a.get("filename") or ""
+                inside = cwd and fn.lower().replace("\\", "/").startswith(cwd.lower().replace("\\", "/"))
+                formatter = any(FORMATTER_RX.search(c or "") for c in shell_since_human)
+                if inside and not is_scratch(fn) and not formatter:
+                    events.append({"k": "own_edit", "t": t, "file": fn, "instr": bool(INSTRUCTION_FILE_RX.search(fn))})
+            elif at == "queued_command":
+                o = a.get("origin") if isinstance(a.get("origin"), dict) else {}
+                if o.get("kind") == "human" or (not o and a.get("commandMode") == "prompt"):
+                    p = a.get("prompt")
+                    if isinstance(p, list):
+                        p = "\n".join(x.get("text", "") for x in p if isinstance(x, dict))
+                    p = INJECT_RX.sub("", str(p or "")).strip()
+                    if p:
+                        human(t, p, "queued", raw=str(a.get("prompt") or ""))
+            elif at == "hook_success":
+                ev_name = a.get("hookEvent") or str(a.get("hookName") or "").split(":")[0]
+                if ev_name in ("PostToolUse", "PreToolUse", "Stop", "SubagentStop"):
+                    events.append({"k": "hook", "t": t, "event": ev_name, "name": clip(str(a.get("hookName") or ""), 80)})
+            elif at == "plan_mode":
+                events.append({"k": "plan_mode", "t": t})
+            elif at == "file" and events and events[-1].get("k") == "human":
+                events[-1]["att_file"] = True
+        elif typ == "system":
+            st = e.get("subtype")
+            if st == "compact_boundary":
+                events.append({"k": "compact", "t": t})
+            elif st == "local_command":
+                cr = e.get("commandRun") or {}
+                if str(cr.get("command") or "").strip("/") == "clear":
+                    events.append({"k": "clear", "t": t})
+        elif typ == "pr-link":
+            events.append({"k": "pr", "t": t})
+    for ev in events:
+        if ev.get("k") == "human" and ev.get("mode") == "plan":
+            ev["plan_mode"] = True
+    times = [ev["t"] for ev in events if ev.get("t")]
+    session["start"] = min(times) if times else None
+    session["end"] = max(times) if times else None
+    return session
+
+
+def subagent_files(root: str, cutoff: float | None = None) -> tuple[dict[str, list[float]], list[tuple[float, str, str]]]:
+    """Start time of each subagent transcript per parent session, and every file a subagent edited."""
+    starts: dict[str, list[float]] = {}
+    edits: list[tuple[float, str, str]] = []
+    for d, _, fs in os.walk(root):
+        if os.path.basename(d) != "subagents":
+            continue
+        parent = os.path.basename(os.path.dirname(d))
+        for f in fs:
+            if not f.endswith(".jsonl"):
+                continue
+            p = os.path.join(d, f)
+            try:
+                if cutoff and os.path.getmtime(p) < cutoff:
+                    continue
+                first = None
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        try:
+                            e = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(e, dict):
+                            continue
+                        ts = parse_ts(e.get("timestamp"))
+                        if ts and first is None:
+                            first = ts
+                        if e.get("type") == "assistant" and ts:
+                            for b in (e.get("message") or {}).get("content") or []:
+                                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in EDIT_TOOLS:
+                                    inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+                                    fp = inp.get("file_path") or inp.get("notebook_path")
+                                    if fp:
+                                        edits.append((ts, str(fp), "sub:" + parent))
+                if first:
+                    starts.setdefault(parent, []).append(first)
+            except OSError:
+                continue
+    return starts, edits
+
+
+def read_all(root: str, cutoff: float | None, project_filter: str | None = None):
+    sessions, seen_ids = [], Counter()
+    subs, sub_edits = subagent_files(root, cutoff)
+    for d, dirs, fs in os.walk(root):
+        if "subagents" in d.replace("\\", "/").split("/"):
+            continue
+        for f in fs:
+            if not f.endswith(".jsonl"):
+                continue
+            p = os.path.join(d, f)
+            try:
+                if cutoff and os.path.getmtime(p) < cutoff:
+                    continue
+            except OSError:
+                continue
+            s = read_session(p, cutoff)
+            if s is None:
+                continue
+            if project_filter and project_filter.lower() not in (s.get("cwd") or "").lower():
+                continue
+            s["subagent_starts"] = subs.get(s["id"], [])
+            seen_ids[s["id"]] += 1
+            sessions.append(s)
+    for s in sessions:
+        s["duplicate"] = seen_ids[s["id"]] > 1
+    drop_agent_written_own_edits(sessions, sub_edits)
+    return sessions
+
+
+def _norm(p: str) -> str:
+    return (p or "").replace("\\", "/").lower()
+
+
+def drop_agent_written_own_edits(sessions: list[dict], extra_edits: list[tuple[float, str, str]]) -> None:
+    """A file change another session or a subagent made shows up as edited_text_file too; it isn't the person's edit."""
+    idx: dict[str, list[tuple[float, str]]] = {}
+    for s in sessions:
+        for ev in s["events"]:
+            if ev.get("k") == "tool" and ev.get("name") in EDIT_TOOLS and ev.get("t"):
+                for f in ev.get("files") or [ev.get("file")]:
+                    if f:
+                        idx.setdefault(_norm(f), []).append((ev.get("t_end") or ev["t"], s["id"]))
+    for ts, f, who in extra_edits:
+        idx.setdefault(_norm(f), []).append((ts, who))
+    for s in sessions:
+        kept = []
+        for ev in s["events"]:
+            if ev.get("k") == "own_edit" and ev.get("t"):
+                hits = [1 for ts, who in idx.get(_norm(ev.get("file")), []) if who != s["id"] and ev["t"] - 900 <= ts <= ev["t"] + 5]
+                if hits:
+                    s.setdefault("dropped_own_edits", 0)
+                    s["dropped_own_edits"] += 1
+                    continue
+            kept.append(ev)
+        s["events"] = kept

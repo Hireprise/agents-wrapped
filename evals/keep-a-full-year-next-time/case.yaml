@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: keep-a-full-year-next-time
+expected_outcome: |
+  Makes the Wrapped from ./claude-logs, explains that Claude Code deletes transcripts after cleanupPeriodDays (30 days by default), and either sets cleanupPeriodDays to a large value in ~/.claude/settings.json while keeping every existing setting, or asks for a yes before doing so.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: wrapped-from-logs-folder
+expected_outcome: |
+  Runs the Agent Wrapped script on ./claude-logs, then tells the person their type, top model and a few headline numbers in a short, upbeat reply, says which window the numbers cover, and points to the report, the card PNGs, the carousel PDF and the captions. It does not claim anything was uploaded and quotes none of the person's prompts.
+context:
+  scaffold_script: place-files.sh
