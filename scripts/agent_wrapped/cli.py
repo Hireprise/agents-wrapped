@@ -219,8 +219,8 @@ def run_all() -> int:
     if up.get("error"):
         print(f"Upload failed: {up['error']}")
         return 1
-    print(f"\nYour page: {up['url']}")
-    print(f"Owner link (keep it private; it lets you edit or delete the page): {up['owner_url']}")
+    print(f"\nOpen this and sign in to save your cards (only for you; it can edit or delete the page): {up['owner_url']}")
+    print(f"The link to share: {up['url']}")
     print(f"What was sent, in plain words: {up['preview']}")
     print(f"Your full local report (stays here): {res['report']}")
     for n in res["notes"]:

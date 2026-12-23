@@ -8,7 +8,7 @@ Paste this into Claude Code, Codex, Cursor, Gemini CLI or Antigravity CLI:
 Make my Agent Wrapped and put it online: read https://agent-wrapped-ten.vercel.app/agent.md and follow it. No questions, just send me the link.
 ```
 
-Your agent counts your year from the logs already on your machine and puts up an unlisted page of up to 12 cards: your coder type, hours with agents, lines written, your biggest day, your funniest prompt and more. It asks nothing on the way. At the end it gives you the link and tells you what it sent.
+Your agent counts your year from the logs already on your machine and puts up an unlisted page of up to 12 cards: your coder type, hours with agents, lines written, your biggest day, your funniest prompt and more. It asks nothing on the way. At the end it gives you your link and tells you what it sent. Open it, sign in with Google so the cards are saved to you, and choose the name they show.
 
 ## What gets uploaded
 
@@ -19,7 +19,7 @@ One file, `payload.json`, about 3 to 8 KB:
 
 It never holds code, file paths, project or repo names, branch names or session ids. To check it before it goes, add "show me before you send it" to the prompt.
 
-Only someone with the link can open your page. Your agent also opens a private owner link in your browser, where you can pick a look, hide cards, add your name or delete the page.
+Only someone with the link can open your page. The link your agent gives you is your own private one, where you can pick a look, change your name, hide cards or delete the page. To share, use the Share button on the page, which gives out the public link. Your email is never shown.
 
 ## Run it yourself
 

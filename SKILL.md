@@ -19,7 +19,7 @@ Below, `AW` stands for `python "<this skill's folder>/scripts/wrapped.py"` (Pyth
 AW build
 ```
 
-This reads every agent's logs it finds, and can take a few minutes on a big history. Add `--agents claude-code,codex` only if the developer named the agents they want, and `--name "<name>"` only if they gave a name for the page. Never take a name from git, the computer or an account.
+This reads every agent's logs it finds, and can take a few minutes on a big history. Add `--agents claude-code,codex` only if the developer named the agents they want, and `--name "<name>"` only if they gave a name for the page. Never take a name from git, the computer or an account: the page asks for one.
 
 If it returns an `error`, no logs were found: say Agent Wrapped looks in `~/.claude`, `~/.codex`, Cursor's `state.vscdb` and `~/.gemini`, and stop. If `problems` is not empty, the build can't be sent: say so, and stop.
 
@@ -47,8 +47,8 @@ This puts up the page, or updates it if this machine already made one, and opens
 
 Keep it short:
 
-- The page link (`url`), which is the one to share.
-- The browser opened their private owner link. There they can pick a look, add a name, hide cards or delete the page. They shouldn't share that link.
+- Their link: `owner_url`, whole, with everything after the `#`. It is open in their browser already. It starts with a Google sign-in, which saves the cards to them so they aren't lost, then asks what name to show on the cards.
+- That link can edit or delete the page, so it is only for them. To share, they use the Share button on the page.
 - What was sent: the counts, plus the `quotes` in the upload's answer, word for word, or that no prompts were sent. They can read all of it in the `preview` file.
 - Any `notes` from the build.
 
