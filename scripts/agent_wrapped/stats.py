@@ -110,7 +110,35 @@ def top(counter: Counter, n: int, key: str, val: str, other: bool = True) -> lis
     return out
 
 
-def agent_block(agent: str, sessions: list[dict], year: dict | None) -> dict:
+def year_times(agents: dict, w: dict) -> tuple[dict[str, list[float]], bool]:
+    """Each agent's prompt times for the year cards, and whether those cards reach back past the last 30 days.
+
+    An agent whose log misses part of the year counts for the last 30 days only, and the others still count in full:
+    one incomplete log never hides another agent's months.
+    """
+    recent = {a: [ev["t"] for s in got["sessions"] for ev in prompts_of(s) if ev.get("t")] for a, got in agents.items()}
+    partial = {a for a, got in agents.items() if got.get("year_partial")}
+    complete = {a: got["year_times"] for a, got in agents.items() if a not in partial}
+    # In January the last 30 days hold more than the new year does, so they are the year.
+    young = w["year_start"] > w["recent_cutoff"]
+    # Cards over the year need something from it, and next to a partial log it has to be from before the 30 days.
+    since = w["recent_cutoff"] if partial else float("inf")
+    if young or not any(t < since for times in complete.values() for t in times):
+        return recent, False
+    return {a: complete.get(a, recent[a]) for a in agents}, True
+
+
+def coverage(times: list[float], partial: bool, w: dict) -> dict | None:
+    """The days an agent counts for on the year cards: the whole last 30 for an incomplete log, even an empty one,
+    since its earlier prompts are still missing. Otherwise its first and last prompt, or None without any."""
+    if partial:
+        return {"from": w["recent_from"].isoformat(), "to": w["end_day"].isoformat(), "partial": True}
+    if not times:
+        return None
+    return {"from": local_day(min(times)).isoformat(), "to": local_day(max(times)).isoformat(), "partial": False}
+
+
+def agent_block(agent: str, sessions: list[dict], year: dict | None, covered: dict | None = None) -> dict:
     prompts = [ev for s in sessions for ev in prompts_of(s)]
     surf = Counter(surface(s) for s in sessions if prompts_of(s))
     y = year or {}
@@ -122,6 +150,7 @@ def agent_block(agent: str, sessions: list[dict], year: dict | None) -> dict:
         "year": {"first_use": y.get("first_use"), "prompts": y.get("prompts"), "sessions": y.get("sessions"),
                  "launches": y.get("launches"), "projects": y.get("projects"), "queued_messages": y.get("queued_messages"),
                  "source": y.get("source")},
+        "coverage": covered,
     }
 
 
@@ -142,14 +171,20 @@ def clock_and_streaks(year_times: list[float], recent_times: list[float]) -> tup
     return {"window": window, "hours": hours, "weekdays": weekdays}, streaks
 
 
-def months(year: int, year_times: list[float], coverage_start: float | None, today: date) -> list:
-    """Prompts per month; null for months no agent's data reaches, so a missing month never reads as zero."""
+def months(year: int, year_times: list[float], coverage_start: float | None, today: date, unsure_before: date | None = None) -> list:
+    """Prompts per month; null for months no agent's data reaches, so a missing month never reads as zero.
+
+    `unsure_before` is where an agent with an incomplete log starts to count: an empty month before it is null too,
+    since that agent may have been busy then.
+    """
     counts = Counter(datetime.fromtimestamp(t).month for t in year_times if datetime.fromtimestamp(t).year == year)
     first = datetime.fromtimestamp(coverage_start).date() if coverage_start else None
     out = []
     for m in range(1, 13):
         month_end = (date(year, m + 1, 1) if m < 12 else date(year + 1, 1, 1)) - timedelta(days=1)
         if date(year, m, 1) > today or (first and month_end < first) or first is None:
+            out.append(None)
+        elif not counts.get(m) and unsure_before and date(year, m, 1) < unsure_before:
             out.append(None)
         else:
             out.append(counts.get(m, 0))

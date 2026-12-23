@@ -10,7 +10,7 @@ from . import __version__, quotes
 from .allowlists import ALLOW, MODEL_SLUG_RX, OPENERS, TYPES, model_label
 from .engine.pp_common import DIMENSIONS, SUBSKILLS
 from .scan import LABELS
-from .stats import agent_block, badges, clock_and_streaks, collect, months, prompts_of
+from .stats import agent_block, badges, clock_and_streaks, collect, coverage, months, prompts_of, year_times
 
 SCHEMA = "agent-wrapped.v1"
 MAX_BYTES = 16 * 1024
@@ -37,25 +37,22 @@ def build(scan_result: dict, chosen: list[str], labels: dict, card: dict, detail
     w = scan_result["window"]
     got = {a: scan_result["agents"][a] for a in chosen if a in scan_result["agents"]}
     sessions = [s for a in got for s in got[a]["sessions"]]
-    # One agent with a partial year would make the others' early months look small, so all year cards fall back together.
-    partial = any(got[a].get("year_partial") for a in got)
-    year_times = [] if partial else sorted(t for a in got for t in got[a]["year_times"])
+    recent_from = w["recent_from"]
+    partial = {a for a in got if got[a].get("year_partial")}
+    counted, whole_year = year_times(got, w)
+    times = sorted(t for a in got for t in counted[a]) if whole_year else []
     recent_times = [ev["t"] for s in sessions for ev in prompts_of(s) if ev.get("t")]
-    clock, streaks = clock_and_streaks(year_times, recent_times)
-    coverage = [got[a]["coverage_start"] for a in got if got[a].get("coverage_start")]
-    coverage_start = min(coverage) if coverage else (min(recent_times) if recent_times else None)
+    clock, streaks = clock_and_streaks(times, recent_times)
+    starts = [got[a]["coverage_start"] for a in got if a not in partial and got[a].get("coverage_start")] if whole_year else []
     if partial:
-        coverage_start = w["recent_cutoff"]
+        # The partial agent's own 30 days always count, even when the others only start inside them.
+        starts.append(w["recent_cutoff"])
+    coverage_start = min(starts) if starts else (min(recent_times) if recent_times else None)
     c = collect(sessions, labels)
     work = [t for t in tasks if t["size"] in ("C1", "C2", "C3")]
-    recent_from = w["recent_from"]
-    year_from = recent_from
-    if year_times:
-        year_from = min(recent_from, datetime.fromtimestamp(year_times[0]).date())
-    if clock["window"] == "recent":
-        year_from = recent_from
+    year_from = min(recent_from, datetime.fromtimestamp(times[0]).date()) if times else recent_from
     year_from = max(year_from, date(w["year"], 1, 1))
-    agents = [agent_block(a, got[a]["sessions"], got[a]["year"]) for a in got]
+    agents = [agent_block(a, got[a]["sessions"], got[a]["year"], coverage(counted[a], a in partial, w)) for a in got]
     payload = {
         "schema": SCHEMA,
         "client": {"version": __version__, "platform": _platform()},
@@ -66,7 +63,7 @@ def build(scan_result: dict, chosen: list[str], labels: dict, card: dict, detail
         "windows": {"recent": {"from": recent_from.isoformat(), "to": w["end_day"].isoformat(), "days": (w["end_day"] - recent_from).days + 1},
                     "year": {"from": year_from.isoformat(), "to": w["end_day"].isoformat()}},
         "agents": agents,
-        "months": months(w["year"], year_times or recent_times, coverage_start, w["end_day"]),
+        "months": months(w["year"], times or recent_times, coverage_start, w["end_day"], recent_from if partial and whole_year else None),
         "type": {k: persona[k] for k in ("primary", "fit", "secondary", "fit_2", "basis", "measures")},
         "badges": [],
         "models": c["models"],
@@ -150,6 +147,10 @@ def validate(p: dict) -> list[str]:
             bad.append("agents[].year.first_use")
         if y.get("source") not in (None, "history", "sessions", "counters"):
             bad.append("agents[].year.source")
+        c = a.get("coverage")
+        if c is not None and not (isinstance(c, dict) and set(c) == {"from", "to", "partial"} and _date(c["from"]) and _date(c["to"])
+                                  and c["from"] <= c["to"] and isinstance(c["partial"], bool)):
+            bad.append("agents[].coverage")
     if not 1 <= len(p["agents"]) <= 5:
         bad.append("agents")
     if len(p["months"]) != 12 or any(m is not None and not _int(m) for m in p["months"]):
@@ -210,6 +211,22 @@ def _day(iso: str) -> str:
     return f"{d.day} {d.strftime('%b %Y')}"
 
 
+def _covers(a: dict, days: int) -> str:
+    """The part of the year an agent counts for: "the last 30 days only" or "3 Jan 2026 to 1 Jun 2026"."""
+    c = a["coverage"]
+    if c["partial"]:
+        return f"the last {days} days only"
+    return _day(c["from"]) if c["from"] == c["to"] else f"{_day(c['from'])} to {_day(c['to'])}"
+
+
+def coverage_note(p: dict) -> str | None:
+    """With two or more agents, which part of the year each one's prompts cover, earliest first."""
+    covered = sorted((a for a in p["agents"] if a.get("coverage")), key=lambda a: a["coverage"]["from"])
+    if len(covered) < 2:
+        return None
+    return "The year cards count " + "; ".join(f"{LABELS[a['agent']]}: {_covers(a, p['windows']['recent']['days'])}" for a in covered) + "."
+
+
 def preview(p: dict) -> str:
     """The upload in plain words."""
     w = p["windows"]
@@ -229,6 +246,8 @@ def preview(p: dict) -> str:
             extra.insert(0, f"first used {_day(y['first_use'])}")
         if extra:
             lines.append(f"  Year: {', '.join(extra)}.")
+        if a.get("coverage"):
+            lines.append(f"  Counted on the year cards: {_covers(a, w['recent']['days'])}.")
     sec = f", with a streak of {TYPES['types'][t['secondary']]['name']}" if t["secondary"] else ""
     lines.append(f"- Your type: {TYPES['types'][t['primary']]['name']}{sec} (read from {t['basis']}).")
     if p["badges"]:

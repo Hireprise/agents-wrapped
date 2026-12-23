@@ -62,22 +62,14 @@ def scan(only: list[str] | None = None, now: float | None = None, year: int | No
         sessions = _clip(pp_claude.read_all(root, w["recent_cutoff"]), w["end"])
         hist = claude_year.read_history(w["year_start"], w["end"])
         counters = claude_year.read_counters()
-        recent = [ev["t"] for s in sessions for ev in prompts_of(s)]
-        times = fill_recent(hist["times"] if hist else [], recent)
-        # Only the terminal writes the prompt log, so for a VS Code user the months before the transcripts are mostly missing.
-        partial = not hist or sum(t >= w["recent_cutoff"] for t in hist["times"]) < COMPLETE_LOG_SHARE * len(recent)
-        note = None
-        if partial:
-            note = ("Claude Code's prompt log is missing most of your recent prompts (only the terminal writes it), "
-                    if hist else "No prompt log found, ") + "so the year cards use the last 30 days."
         found["claude-code"] = {
-            "sessions": sessions, "year_times": times, "year_partial": partial,
-            "coverage_start": hist["earliest"] if hist else (min(times) if times else None),
-            "year": {"first_use": counters.get("first_use"), "prompts": len(times) if hist else None,
-                     "sessions": None if partial else hist["sessions"], "launches": counters.get("launches"),
+            "sessions": sessions, "year_times": hist["times"] if hist else [], "no_year_log": not hist,
+            "coverage_start": hist["earliest"] if hist else None,
+            "year": {"first_use": counters.get("first_use"), "prompts": len(hist["times"]) if hist else None,
+                     "sessions": hist["sessions"] if hist else None, "launches": counters.get("launches"),
                      "projects": counters.get("projects"), "queued_messages": counters.get("queued_messages"),
                      "source": "history" if hist else ("counters" if counters else None)},
-            "note": note,
+            "note": None,
         }
 
     roots = pp_codex.find_root() if want("codex") else []
@@ -128,6 +120,25 @@ def scan(only: list[str] | None = None, now: float | None = None, year: int | No
             "note": "Antigravity doesn't keep model or token counts in a readable form, so those cards leave it out.",
         }
 
+    # The year is read from lighter logs than the last 30 days, and those can miss prompts that the sessions hold: only
+    # the terminal writes Claude Code's. One that misses many recent prompts misses earlier ones too, so it is partial.
+    # Those logs are read from 1 January, so in January only this year's prompts can be looked for in them.
+    since = max(w["recent_cutoff"], w["year_start"])
+    for agent, got in found.items():
+        recent = [ev["t"] for s in got["sessions"] for ev in prompts_of(s)]
+        logged = sum(t >= since for t in got["year_times"])
+        got["year_partial"] = got.pop("no_year_log", False) or logged < COMPLETE_LOG_SHARE * sum(t >= since for t in recent)
+        if got["year_partial"]:
+            why = " is missing many of your recent prompts" + (" (only the terminal writes it)" if agent == "claude-code" else "")
+            why = f"{LABELS[agent]}'s log of the year{why}" if got["year_times"] else f"{LABELS[agent]} has no log of the year here"
+            got["note"] = " ".join(x for x in (f"{why}, so the year cards count only its last 30 days.", got["note"]) if x)
+            got["year"]["sessions"] = None
+        times = [t for t in fill_recent(got["year_times"], recent) if t >= w["year_start"]]
+        got["year_times"] = times
+        if times:
+            got["coverage_start"] = min(got["coverage_start"] or times[0], times[0])
+        if got["year"]["prompts"] is not None:
+            got["year"]["prompts"] = len(times)
     return {"window": w, "agents": found}
 
 
