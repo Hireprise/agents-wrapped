@@ -53,6 +53,8 @@ To keep it as a skill, clone this repo to `~/.claude/skills/agent-wrapped` (Clau
 | Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | `logs.json` in each project folder |
 | Antigravity CLI | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript*.jsonl` | The same transcripts |
 
+Only the terminal writes Claude Code's prompt log. If you mostly use Claude Code in VS Code, it counts for the last 30 days on the year cards, while every other agent still counts for as far back as its logs go. The page says which part of the year each agent covers.
+
 To name your tech stack, it also reads the dependency files of the projects you worked in: `package.json`, `requirements.txt`, `go.mod` and the like. Only dependency names on a fixed list are kept, and they stay in the local report.
 
 ## The local report

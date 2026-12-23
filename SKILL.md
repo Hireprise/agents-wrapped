@@ -50,7 +50,7 @@ Keep it short:
 - Their link: `owner_url`, whole, with everything after the `#`. It is open in their browser already. It starts with a Google sign-in, which saves the cards to them so they aren't lost, then asks what name to show on the cards.
 - That link can edit or delete the page, so it is only for them. To share, they use the Share button on the page.
 - What was sent: the counts, plus the `quotes` in the upload's answer, word for word, or that no prompts were sent. They can read all of it in the `preview` file.
-- Any `notes` from the build.
+- Any `notes` from the build, such as which part of the year each agent counts for.
 
 Don't quote other prompts, `report.html` or the label batches in the chat, and don't offer the extras below.
 
