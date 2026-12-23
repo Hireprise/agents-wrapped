@@ -1,73 +1,68 @@
 # Agent Wrapped
 
-Your year with AI coding agents, Spotify-Wrapped style, made from the logs already on your computer.
+Your year with AI coding agents, as cards you can share.
 
-It reads your local Claude Code, Codex, Gemini CLI, Antigravity CLI, Cursor and Grok Build logs and makes seven 1080×1350 cards:
-
-1. **Your type**: Orchestrator, Architect, Pair Programmer, Reviewer, Investigator, Delegator, Vibe Coder or Shapeshifter
-2. **Your model and agent**
-3. **Tokens**: how many a day, and how long a person would take to type them
-4. **Lines written for you**, against famous code ("more code than Apollo 11 and DOOM combined")
-5. **Your time**: hours with your agents and hours a day, peak hour, longest day, streak, longest agent run
-6. **Fun facts**: pleases and thank-yous (and what Sam Altman says they cost), favourite first word, your go-to skill…
-7. **Summary**, with your estimated top % of Claude Code developers
-
-Every comparison with the world names its source on the card, and `report.html` lists each source and what was estimated.
-
-You also get each card as a PNG, a LinkedIn carousel PDF of the whole deck, one ready-to-post caption, and `report.html` to see them all.
-
-The report also holds a private **AI-fluency profile**: a level from L1 to L5, four sub-skills, eight dimensions and your stack (languages, frameworks, databases, cloud, tools), saved in `evaluation.json`. It is never put on a card.
-
-## Nothing leaves your computer
-
-- The scripts make no network calls. They read the agents' logs (SQLite databases are copied before they are opened) and, to name your frameworks, the dependency lists of the projects you worked in: `package.json`, `requirements.txt`, `go.mod` and the like. Only the dependency names are read, and only names from a fixed list are kept.
-- Cards never show prompt text, file paths or project names. The only words taken from your prompts are your favourite first word and your shortest prompt, each shown only when it is made of common words like "fix" or "ok".
-- `payload.json` previews what a future upload to wrapped.hireprise.com will contain: numbers, plus names from fixed lists. Nothing sends it today, and anything not on a list becomes `other`.
-
-## Run it
-
-**In Claude Code or Codex:** clone it into your skills folder, then ask for your Agent Wrapped.
+Paste this into Claude Code, Codex, Cursor, Gemini CLI or Antigravity CLI:
 
 ```
-git clone https://github.com/Vishnurr2k01/agents-wrapped.git ~/.claude/skills/agent-wrapped   # Claude Code
-git clone https://github.com/Vishnurr2k01/agents-wrapped.git ~/.codex/skills/agent-wrapped    # Codex
+Make my Agent Wrapped and put it online: read https://agent-wrapped-ten.vercel.app/agent.md and follow it. No questions, just send me the link.
 ```
 
-**Without an agent:** you need Python 3.9 or later. Nothing to install.
+Your agent counts your year from the logs already on your machine and puts up an unlisted page of up to 12 cards: your coder type, hours with agents, lines written, your biggest day, your funniest prompt and more. It asks nothing on the way. At the end it gives you the link and tells you what it sent.
+
+## What gets uploaded
+
+One file, `payload.json`, about 3 to 8 KB:
+
+- Counts, dates, and names from fixed lists (agents, models, languages, commands and tools).
+- Up to three of your own short prompts for the quote card, picked by your agent. Prompts with a link, email, path, code, long number or capitalised name are never offered to it.
+
+It never holds code, file paths, project or repo names, branch names or session ids. To check it before it goes, add "show me before you send it" to the prompt.
+
+Only someone with the link can open your page. Your agent also opens a private owner link in your browser, where you can pick a look, hide cards, add your name or delete the page.
+
+## Run it yourself
+
+You need Python 3.9 or later. There is nothing to install.
 
 ```
-python agent-wrapped/scripts/wrapped.py run --open
+python scripts/wrapped.py
 ```
 
-Output goes to `~/agent-wrapped/<date>/`. PNGs and the PDF need Chrome, Edge, Brave or Chromium; set `AGENT_WRAPPED_BROWSER` if yours is somewhere unusual.
+That does the whole run and leaves the quote card out, since no agent is there to pick. The steps also run on their own:
 
-| Option | |
-|---|---|
-| `--days N` | window, default 365 |
-| `--project TEXT` | only sessions whose folder contains TEXT |
-| `--skip codex,cursor` | leave agents out |
-| `--claude-dir`, `--codex-dir`, `--gemini-dir`, `--antigravity-dir` | logs in a non-default place |
-| `--out DIR`, `--no-render`, `--open` | where to write, skip the PNGs and PDF, open the report |
+```
+python scripts/wrapped.py scan                    which agents have logs here, as counts
+python scripts/wrapped.py build                   count, and send nothing yet
+python scripts/wrapped.py preview                 the upload in plain words
+python scripts/wrapped.py quotes candidates|set --pick JSON|clear
+python scripts/wrapped.py upload [--open]         put the page up; a re-run updates the same page
+python scripts/wrapped.py open
+python scripts/wrapped.py delete --yes
+```
 
-| `--hide-skill` | keep your go-to skill's name off the fun card |
+To keep it as a skill, clone this repo to `~/.claude/skills/agent-wrapped` (Claude Code) or `~/.codex/skills/agent-wrapped` (Codex), then ask for your Agent Wrapped.
 
-**Sharper profile (optional):** `wrapped.py sharpen` writes up to 300 of your typed turns into `label/batches/` for a model to label by `references/labelling.md`. Then `wrapped.py status` shows what's missing and `wrapped.py score` rebuilds everything with the labels. `work/` and `label/` hold copies of your prompts; delete them when you're done.
+## What it reads
 
-`wrapped.py demo` renders every type with made-up numbers. Every demo card carries a "Sample" tag at the top and "Made-up numbers" at the bottom, and the demo report says so, so a demo deck can show the design but never pass for someone's real Wrapped. `wrapped.py selftest` checks the readers and the privacy rules.
+| Agent | Last 30 days, in full | The year |
+|---|---|---|
+| Claude Code | `~/.claude/projects/**/*.jsonl` (deleted after 30 days by default) | Prompt times from `~/.claude/history.jsonl`, and the counters in `~/.claude.json` |
+| Codex | `~/.codex/sessions/**/rollout-*.jsonl` | The same files, timestamps only |
+| Cursor | `state.vscdb` in Cursor's `globalStorage`, read from a copy | The same database, timestamps only |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | `logs.json` in each project folder |
+| Antigravity CLI | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript*.jsonl` | The same transcripts |
 
-## How much history it sees
+To name your tech stack, it also reads the dependency files of the projects you worked in: `package.json`, `requirements.txt`, `go.mod` and the like. Only dependency names on a fixed list are kept, and they stay in the local report.
 
-| Agent | Keeps |
-|---|---|
-| Claude Code | 30 days by default (`cleanupPeriodDays`). Set it higher in `~/.claude/settings.json` to keep next year's history. |
-| Codex, Cursor | everything until you delete it |
-| Gemini CLI | 30 days by default (`general.sessionRetention`) |
-| Antigravity CLI | every conversation since 1.5.15 |
+## The local report
 
-Every card says the window it covers. How each number is counted: [references/cards.md](references/cards.md). Log formats and what each agent doesn't record: [references/sources.md](references/sources.md).
+Everything it writes goes under `~/.agent-wrapped/`. `out/report/report.html` is a full report that is never uploaded:
 
-## Credits
+- **Compared with the world:** your lines, usage and typing beside published figures, each with its source.
+- **Tech stack:** the languages, frameworks, services and tools your agents worked with.
+- **AI-fluency profile:** a level, four sub-skills and eight dimensions, with what drove each score.
 
-- The type comes from the pattern scoring in Pairprint (`scripts/pp_*.py`).
-- The fonts are BDO Grotesk and Geist Mono, under the SIL Open Font License; their licences are in `assets/fonts/`.
-- The code is MIT-licensed; see [LICENSE](LICENSE).
+## How the type is read
+
+By counting how you work, not by grading you. `references/scoring.md` has the rules. The scoring engine is a fork of Pairprint (MIT).

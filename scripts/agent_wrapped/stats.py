@@ -1,0 +1,276 @@
+"""Count the facts on the cards from the readers' events. Every number here is counted, never written by a model."""
+from __future__ import annotations
+
+import re
+import statistics
+from collections import Counter
+from datetime import date, datetime, timedelta
+
+from .allowlists import (ALLOW, NOT_PROGRAMMING, command_of, language_of, model_slug, opener, own_text, tool_kind,
+                         word_count)
+from .engine.pp_common import EDIT_TOOLS, PARALLEL_TOOLS, SHELL_TOOLS, runs
+
+PROMPT_VIAS = {"prompt", "queued", "command"}
+SURFACES = list(ALLOW["surfaces"])
+PLEASE_RX = re.compile(r"\b(please|pls|plz)\b", re.I)
+THANKS_RX = re.compile(r"\b(thanks|thank you|thank u|thx|ty|cheers)\b", re.I)
+IT_WORKS_RX = re.compile(r"(?<!n't )(?<!not )\b(it|that|this|everything|now it)\s+(works|worked|is working)\b|\bworks now\b|\bit'?s working\b", re.I)
+ACTIVE_GAP_S = 30 * 60
+
+
+def local_day(t: float) -> date:
+    return datetime.fromtimestamp(t).date()
+
+
+def prompts_of(session: dict) -> list[dict]:
+    return [ev for ev in session["events"] if ev.get("k") == "human" and ev.get("via") in PROMPT_VIAS]
+
+
+def surface(session: dict) -> str:
+    e = str(session.get("entrypoint") or "").lower()
+    tool = session.get("tool")
+    if tool == "cursor":
+        return "ide"
+    if tool in ("gemini-cli", "antigravity"):
+        return "terminal"
+    if "vscode" in e:
+        return "vscode"
+    if "jetbrains" in e or "intellij" in e:
+        return "jetbrains"
+    if "desktop" in e:
+        return "desktop"
+    if e in ("cli", "codex_cli_rs", "codex-tui", "codex_cli", "") or "cli" in e or "tui" in e:
+        return "terminal"
+    if "web" in e or "remote" in e:
+        return "web"
+    return "other"
+
+
+def longest_streak(days: set[date]) -> int:
+    best = run = 0
+    prev = None
+    for d in sorted(days):
+        run = run + 1 if prev and d - prev == timedelta(days=1) else 1
+        best = max(best, run)
+        prev = d
+    return best
+
+
+def active_minutes(times: list[float]) -> float:
+    """Time spent in a session, counting only gaps of up to 30 minutes, so a window left open overnight doesn't count."""
+    ts = sorted(times)
+    return sum(b - a for a, b in zip(ts, ts[1:]) if b - a <= ACTIVE_GAP_S) / 60
+
+
+def longest_stretch(times: list[float]) -> float:
+    """The longest sitting in a session, in minutes: a chat picked up again days later is not one long session."""
+    return max((b - a for a, b in runs(times, ACTIVE_GAP_S)), default=0) / 60
+
+
+def union_minutes(intervals: list[tuple[float, float]]) -> int:
+    """Time with at least one agent at work: overlapping sessions and subagents count once."""
+    total, end = 0.0, None
+    for a, b in sorted(intervals):
+        if end is None or a > end:
+            total += b - a
+            end = b
+        elif b > end:
+            total += b - end
+            end = b
+    return round(total / 60)
+
+
+def is_shout(text: str) -> bool:
+    letters = [c for c in text if c.isalpha()]
+    return len(letters) >= 8 and len(text.split()) >= 2 and sum(c.isupper() for c in letters) / len(letters) >= 0.8
+
+
+def max_overlap(intervals: list[tuple[float, float]]) -> int:
+    marks = sorted([(a, 1) for a, _ in intervals] + [(b, -1) for _, b in intervals], key=lambda x: (x[0], x[1]))
+    cur = best = 0
+    for _, d in marks:
+        cur += d
+        best = max(best, cur)
+    return best
+
+
+def is_edit(ev: dict) -> bool:
+    return (ev.get("k") == "tool" and ev.get("name") in EDIT_TOOLS and not ev.get("rejected") and not ev.get("err")
+            and not ev.get("scratch"))
+
+
+def top(counter: Counter, n: int, key: str, val: str, other: bool = True) -> list[dict]:
+    """The n largest entries; the rest fold into `other` so totals still add up."""
+    items = [(k, v) for k, v in counter.most_common() if v > 0 and k != "other"]
+    head = items[:n]
+    rest = sum(v for _, v in items[n:]) + counter.get("other", 0)
+    out = [{key: k, val: v} for k, v in head]
+    if other and rest:
+        out.append({key: "other", val: rest})
+    return out
+
+
+def agent_block(agent: str, sessions: list[dict], year: dict | None) -> dict:
+    prompts = [ev for s in sessions for ev in prompts_of(s)]
+    surf = Counter(surface(s) for s in sessions if prompts_of(s))
+    y = year or {}
+    return {
+        "agent": agent,
+        "recent": {"sessions": sum(1 for s in sessions if prompts_of(s)), "prompts": len(prompts),
+                   "active_days": len({local_day(ev["t"]) for ev in prompts if ev.get("t")})},
+        "surfaces": {k: surf.get(k, 0) for k in SURFACES},
+        "year": {"first_use": y.get("first_use"), "prompts": y.get("prompts"), "sessions": y.get("sessions"),
+                 "launches": y.get("launches"), "projects": y.get("projects"), "queued_messages": y.get("queued_messages"),
+                 "source": y.get("source")},
+    }
+
+
+def clock_and_streaks(year_times: list[float], recent_times: list[float]) -> tuple[dict, dict]:
+    times, window = (year_times, "year") if year_times else (recent_times, "recent")
+    hours, weekdays = [0] * 24, [0] * 7
+    per_day: Counter = Counter()
+    for t in times:
+        d = datetime.fromtimestamp(t)
+        hours[d.hour] += 1
+        weekdays[d.weekday()] += 1
+        per_day[d.date()] += 1
+    busiest = max(per_day.items(), key=lambda kv: (kv[1], kv[0])) if per_day else None
+    first = datetime.fromtimestamp(min(times)) if times else None
+    streaks = {"window": window, "longest": longest_streak(set(per_day)), "active_days": len(per_day),
+               "busiest_day": {"date": busiest[0].isoformat(), "prompts": busiest[1]} if busiest else None,
+               "first_prompt": {"date": first.date().isoformat(), "minute": first.hour * 60 + first.minute} if first else None}
+    return {"window": window, "hours": hours, "weekdays": weekdays}, streaks
+
+
+def months(year: int, year_times: list[float], coverage_start: float | None, today: date) -> list:
+    """Prompts per month; null for months no agent's data reaches, so a missing month never reads as zero."""
+    counts = Counter(datetime.fromtimestamp(t).month for t in year_times if datetime.fromtimestamp(t).year == year)
+    first = datetime.fromtimestamp(coverage_start).date() if coverage_start else None
+    out = []
+    for m in range(1, 13):
+        month_end = (date(year, m + 1, 1) if m < 12 else date(year + 1, 1, 1)) - timedelta(days=1)
+        if date(year, m, 1) > today or (first and month_end < first) or first is None:
+            out.append(None)
+        else:
+            out.append(counts.get(m, 0))
+    return out
+
+
+def collect(sessions: list[dict], labels: dict) -> dict:
+    """Everything counted from the recent window's sessions, across the chosen agents."""
+    prompts = [ev for s in sessions for ev in prompts_of(s)]
+    tools = [ev for s in sessions for ev in s["events"] if ev.get("k") == "tool"]
+    edits = [ev for ev in tools if is_edit(ev)]
+
+    models: Counter = Counter()
+    tok = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    for s in sessions:
+        for part in (s.get("replies"), s.get("subagent_replies")):
+            if not part:
+                continue
+            for m, n in (part.get("models") or {}).items():
+                models[model_slug(m)] += n
+            for k in tok:
+                tok[k] += int((part.get("tokens") or {}).get(k) or 0)
+
+    files = set()
+    langs: Counter = Counter()
+    for ev in edits:
+        for f in ev.get("files") or [ev.get("file")]:
+            if not f:
+                continue
+            files.add(f.replace("\\", "/").lower())
+            lang = language_of(f)
+            if lang:
+                langs[lang] += 1
+
+    commands: Counter = Counter()
+    kinds: Counter = Counter()
+    skills = set()
+    for ev in tools:
+        kinds[tool_kind(ev.get("raw_name") or ev.get("name"))] += 1
+        if ev.get("name") in SHELL_TOOLS and ev.get("cmd"):
+            c = command_of(ev["cmd"])
+            if c:
+                commands[c] += 1
+        if ev.get("skill"):
+            skills.add(ev["skill"])
+    browser = kinds.get("browser", 0)
+    mcp = sum(1 for ev in tools if str(ev.get("name") or "").startswith("mcp__"))
+
+    durations, stretches, intervals = [], [], []
+    for s in sessions:
+        ts = [ev["t"] for ev in s["events"] if ev.get("t")]
+        if prompts_of(s) and ts:
+            durations.append(active_minutes(ts))
+            stretches.append(longest_stretch(ts))
+            intervals += runs(ts)
+        intervals += s.get("subagent_spans") or []
+
+    texts = [ev.get("text") or "" for ev in prompts if ev.get("via") in ("prompt", "queued")]
+    owns = [own_text(t) for t in texts]
+    openers = Counter(w for w in (opener(t) for t in texts) if w)
+    top_opener = openers.most_common(1)[0] if openers else None
+    shortest = min((o for o in owns if o), key=len, default=None)
+    word_counts = [word_count(t) for t in texts if own_text(t)]
+
+    corrections = sum(1 for ev in prompts if (labels.get(ev.get("id")) or {}).get("type") == "correct")
+    return {
+        "models": top(models, 7, "model", "replies"),
+        "tokens": {k: (v if any(tok.values()) else None) for k, v in tok.items()},
+        "code": {"lines_added": sum(ev.get("add", 0) for ev in edits), "lines_removed": sum(ev.get("rem", 0) for ev in edits),
+                 "files_touched": len(files), "edits": len(edits),
+                 "words_typed": sum(word_count(ev.get("text")) for ev in prompts)},
+        "sessions": {"longest_minutes": round(max(stretches)) if stretches else 0,
+                     "median_minutes": round(statistics.median(durations)) if durations else 0,
+                     "max_parallel": max_overlap(intervals) if intervals else (1 if sessions else 0),
+                     "active_minutes": union_minutes(intervals),
+                     "subagents": sum(1 for ev in tools if ev.get("name") in PARALLEL_TOOLS and not ev.get("rejected"))},
+        "languages": [{"language": k, "edits": v} for k, v in langs.most_common(10)],
+        "toolbelt": {"commands": top(commands, 7, "command", "runs"), "tools": top(kinds, 7, "tool", "uses"),
+                     "browser_checks": browser, "mcp_calls": mcp, "skills": len(skills),
+                     "hook_sessions": sum(1 for s in sessions if any(ev.get("k") == "hook" for ev in s["events"]))},
+        "redirects": {"interrupts": sum(1 for s in sessions for ev in s["events"] if ev.get("k") == "interrupt"),
+                      "rejections": sum(1 for ev in tools if ev.get("rejected") and ev.get("by") == "person"),
+                      "corrections": corrections},
+        "fun": {"please": sum(1 for t in owns if PLEASE_RX.search(t)),
+                "thanks": sum(1 for t in owns if THANKS_RX.search(t)),
+                "opener": {"word": top_opener[0], "count": top_opener[1]} if top_opener and top_opener[1] >= 3 else None,
+                "shortest_prompt": {"chars": len(shortest), "word": opener(shortest) if shortest and opener(shortest) == shortest.lower().strip(".!?, ").replace("'", "") else None} if shortest else None,
+                "longest_prompt_words": max(word_counts, default=0),
+                "clears": sum(1 for s in sessions for ev in s["events"] if ev.get("k") == "clear"),
+                "plan_mode": sum(1 for ev in tools if ev.get("name") == "ExitPlanMode"),
+                "compactions": sum(1 for s in sessions for ev in s["events"] if ev.get("k") == "compact"),
+                "projects": len({(s.get("cwd") or "").replace("\\", "/").lower().rstrip("/") for s in sessions if s.get("cwd") and prompts_of(s)}),
+                "it_works": sum(1 for t in owns if IT_WORKS_RX.search(t)),
+                "questions": sum(1 for t in owns if "?" in t),
+                "absolutely_right": sum(s.get("absolutely_right") or 0 for s in sessions),
+                "shouts": sum(1 for t in owns if is_shout(t))},
+    }
+
+
+NIGHT_HOURS = (22, 23, 0, 1, 2, 3)
+EARLY_HOURS = (5, 6, 7, 8)
+
+
+def badges(p: dict) -> list[str]:
+    """The badges the payload's own numbers earn, by the same rules the server checks; it adds Token Whale itself."""
+    h, w = p["clock"]["hours"], p["clock"]["weekdays"]
+    total, days = sum(h), sum(w)
+    prompts = sum(a["recent"]["prompts"] for a in p["agents"])
+    out = []
+    if total and sum(h[i] for i in NIGHT_HOURS) / total >= 0.4:
+        out.append("night_owl")
+    if total and sum(h[i] for i in EARLY_HOURS) / total >= 0.25:
+        out.append("early_bird")
+    if days and (w[5] + w[6]) / days >= 0.25:
+        out.append("weekend_warrior")
+    if prompts and p["code"]["words_typed"] and p["code"]["words_typed"] / prompts <= 12:
+        out.append("speedrunner")
+    if sum(1 for lang in p["languages"] if lang["edits"] > 0 and lang["language"] not in NOT_PROGRAMMING) >= 5:
+        out.append("polyglot")
+    if sum(1 for a in p["agents"] if a["recent"]["prompts"] > 0 or a["recent"]["sessions"] > 0) >= 2:
+        out.append("multi_agent")
+    if (p["streaks"].get("longest") or 0) >= 14:
+        out.append("streak_master")
+    return out

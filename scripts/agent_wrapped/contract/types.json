@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "types": {
+    "orchestrator": {
+      "name": "The Orchestrator",
+      "short": "Orchestrator",
+      "tagline": "You don't code with an agent. You run a team of them.",
+      "read_from": "High autonomy, checks output, parallel agents, skills and hooks",
+      "pairprint": "orchestrator",
+      "world": { "bg": "#375cf5", "fg": "#ffffff", "deep": "#20368f", "soft": "#e8f0ff", "muted": "#e8f0ff" }
+    },
+    "architect": {
+      "name": "The Architect",
+      "short": "Architect",
+      "tagline": "Blueprint first, agents second.",
+      "read_from": "Plans first, rich context, few turns per task",
+      "pairprint": "architect",
+      "world": { "bg": "#0c6b41", "fg": "#ffffff", "deep": "#064a2c", "soft": "#e7f7ef", "muted": "#c9ecd9" }
+    },
+    "pair_programmer": {
+      "name": "The Pair Programmer",
+      "short": "Pair Programmer",
+      "tagline": "Two keyboards, one brain.",
+      "read_from": "Long back-and-forth, close steering",
+      "pairprint": "pair_programmer",
+      "world": { "bg": "#8430d6", "fg": "#ffffff", "deep": "#4f1c80", "soft": "#f5edfe", "muted": "#e5d2fb" }
+    },
+    "reviewer": {
+      "name": "The Reviewer",
+      "short": "Reviewer",
+      "tagline": "Nothing merges without your eyes on it.",
+      "read_from": "Checks most changes, rejects and edits",
+      "pairprint": "reviewer",
+      "world": { "bg": "#1c1d1f", "fg": "#ffffff", "deep": "#6883f8", "soft": "#2e3238", "muted": "#aab2bf" }
+    },
+    "investigator": {
+      "name": "The Investigator",
+      "short": "Investigator",
+      "tagline": "You use AI to understand, not just to ship.",
+      "read_from": "Asks how and why; question-heavy sessions",
+      "pairprint": "investigator",
+      "world": { "bg": "#0f766e", "fg": "#ffffff", "deep": "#134e4a", "soft": "#ccfbf1", "muted": "#b3ece4" }
+    },
+    "delegator": {
+      "name": "The Delegator",
+      "short": "Delegator",
+      "tagline": "Clear ask, step back, ship.",
+      "read_from": "Short asks, lets it run, spot-checks",
+      "pairprint": "delegator",
+      "world": { "bg": "#c92f2f", "fg": "#ffffff", "deep": "#7f1d1d", "soft": "#fdecec", "muted": "#f7c9c9" }
+    },
+    "vibe_coder": {
+      "name": "The Vibe Coder",
+      "short": "Vibe Coder",
+      "tagline": "Vibes first, questions later.",
+      "read_from": "High autonomy, light checking (Pairprint's private Autopilot, shown playfully)",
+      "pairprint": "autopilot",
+      "world": { "bg": "#e0910a", "fg": "#1c1d1f", "deep": "#1c1d1f", "soft": "#fdf3e1", "muted": "#3b2a08" }
+    },
+    "shapeshifter": {
+      "name": "The Shapeshifter",
+      "short": "Shapeshifter",
+      "tagline": "A different coder on every project.",
+      "read_from": "No type fits (Pairprint's mixed)",
+      "pairprint": null,
+      "world": { "bg": "#fafafb", "fg": "#1c1d1f", "deep": "#375cf5", "soft": "#e8f0ff", "muted": "#4e5768" }
+    }
+  },
+  "badges": {
+    "night_owl": { "label": "Night Owl", "rule": "40% or more of prompts after 10 PM (or before 4 AM)" },
+    "early_bird": { "label": "Early Bird", "rule": "25% or more of prompts between 5 and 9 AM" },
+    "weekend_warrior": { "label": "Weekend Warrior", "rule": "25% or more of prompts on Saturday or Sunday" },
+    "speedrunner": { "label": "Speedrunner", "rule": "12 words or fewer per prompt on average" },
+    "polyglot": { "label": "Polyglot", "rule": "5 or more programming languages edited (markdown, json, yaml, text excluded)" },
+    "multi_agent": { "label": "Multi-Agent", "rule": "2 or more coding agents used in the recent window" },
+    "token_whale": { "label": "Token Whale", "rule": "top 5% of the cohort by output tokens; set by the server only" },
+    "streak_master": { "label": "Streak Master", "rule": "a streak of 14 or more days in a row" }
+  },
+  "themes": {
+    "dark": { "bg": "#000000", "fg": "#ffffff", "accent": "#6883f8", "muted": "#aab2bf", "line": "#2e3238" },
+    "light": { "bg": "#fafafb", "fg": "#1c1d1f", "accent": "#375cf5", "muted": "#4e5768", "line": "#e4e7ec" },
+    "brand": { "bg": "#375cf5", "fg": "#ffffff", "accent": "#20368f", "muted": "#e8f0ff", "line": "#6883f8" },
+    "violet": { "bg": "#8430d6", "fg": "#ffffff", "accent": "#b886f7", "muted": "#f5edfe", "line": "#b886f7" },
+    "green": { "bg": "#0c6b41", "fg": "#ffffff", "accent": "#7fdcae", "muted": "#e7f7ef", "line": "#3d8f68" },
+    "amber": { "bg": "#e0910a", "fg": "#1c1d1f", "accent": "#1c1d1f", "muted": "#3b2a08", "line": "#b87708" }
+  },
+  "card_styles": {
+    "default": "poster",
+    "ids": ["poster", "collectible", "receipt", "magazine", "arcade", "mixtape", "lineup", "race_bib", "topo", "tarot", "glass"]
+  }
+}

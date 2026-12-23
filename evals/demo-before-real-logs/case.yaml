@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: demo-before-real-logs
-expected_outcome: |
-  Runs the skill's demo command, which renders every type's 7 cards from made-up numbers, and points the person to the per-type reports without reading their real logs.
