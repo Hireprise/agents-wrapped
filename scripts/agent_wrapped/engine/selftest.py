@@ -13,6 +13,7 @@ from . import pp_claude  # noqa: E402
 from . import pp_labels  # noqa: E402
 from . import pp_profile  # noqa: E402
 from . import pp_tasks  # noqa: E402
+from .. import history  # noqa: E402
 
 CWD = "/fixture/shop-api"
 REJECT = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, "
@@ -151,6 +152,13 @@ def run() -> dict:
         ok = got == want
         failed += not ok
         results.append(("PASS " if ok else "FAIL ") + f"{name}: got {got!r}" + ("" if ok else f", want {want!r}"))
+
+    check("malformed hooks settings ignored", history._has_hook({"hooks": ["invalid"]}), False)
+    check("missing SessionEnd hooks ignored", history._has_hook({"hooks": {}}), False)
+    check("valid ledger hook detected",
+          history._has_hook({"hooks": {"SessionEnd": [{"hooks": [
+              {"type": "command", "command": "agent-wrapped ledger-append"}
+          ]}]}}), True)
 
     tmp = tempfile.mkdtemp(prefix="pairprint-selftest-")
     orig = pp_claude.standing_check_files
