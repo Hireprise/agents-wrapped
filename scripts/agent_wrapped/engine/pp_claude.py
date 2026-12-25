@@ -20,6 +20,8 @@ CMD_ARGS_RX = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 BASH_IN_RX = re.compile(r"<bash-input>(.*?)</bash-input>", re.S)
 BASH_ERR_RX = re.compile(r"<bash-stderr>(.*?)</bash-stderr>", re.S)
 EXIT_RX = re.compile(r"^\s*(Exit code|exit code:?)\s*([1-9]\d*)", re.M)
+# The rows that Claude Code's own statistics count as messages.
+MESSAGE_ROWS = ("user", "assistant", "attachment", "system")
 REJECT_TEXT = "The user doesn't want to proceed with this tool use"
 SAID_RX = re.compile(r"the user said:\s*(.+)$", re.S | re.I)
 ANSWER_RX = re.compile(r'"([^"]{1,300})"\s*=\s*"([^"]{1,600})"')
@@ -308,7 +310,8 @@ def read_session(path: str, cutoff: float | None = None, usage: dict | None = No
     branch = next((e.get("gitBranch") for e in reversed(rows) if e.get("gitBranch")), None)
     session = {"id": sid, "tool": "claude-code", "file": path, "cwd": cwd, "entrypoint": entry, "branch": branch,
                "script": bool(entry and str(entry).startswith("sdk")), "events": [], "bad_lines": bad,
-               "integrity": {"out_of_order": 0, "no_request_id": 0, "missing_parent": 0}, "cut": False, "days": set()}
+               "integrity": {"out_of_order": 0, "no_request_id": 0, "missing_parent": 0}, "cut": False, "days": set(),
+               "messages": Counter()}
     if usage is not None:
         for e in rows:
             if e.get("type") == "assistant":
@@ -358,8 +361,12 @@ def read_session(path: str, cutoff: float | None = None, usage: dict | None = No
             continue
         if end and t is not None and t >= end:
             continue
-        if t is not None and not copied and e.get("type") in ("user", "assistant"):
-            session["days"].add(datetime.fromtimestamp(t).date())
+        if t is not None and not copied and e.get("type") in MESSAGE_ROWS:
+            on = datetime.fromtimestamp(t).date()
+            if e["type"] in ("user", "assistant"):
+                session["days"].add(on)
+            if not e.get("isSidechain"):
+                session["messages"][on] += 1
         pu = e.get("parentUuid")
         if pu and pu not in uuids and not e.get("logicalParentUuid"):
             session["integrity"]["missing_parent"] += 1

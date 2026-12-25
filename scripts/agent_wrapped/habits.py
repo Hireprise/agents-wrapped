@@ -7,6 +7,7 @@ with everyone else's instead of with its cut-off.
 from __future__ import annotations
 
 from .allowlists import TYPES
+from .estimate import about
 from .stats import EARLY_HOURS, NIGHT_HOURS
 
 HABITS = TYPES["habits"]
@@ -65,17 +66,49 @@ def measure(p: dict) -> dict[str, tuple]:
     }
 
 
+def _over_the_year(p: dict) -> dict[str, str | None]:
+    """The numbers to show once the page fills in the missing months, by the server's rules. A habit is still picked on
+    the last 30 days, so its line goes when the year says otherwise."""
+    e = p.get("estimates")
+    if not e:
+        return {}
+    counts, f, plus = p["totals"] or p, e["fun"], p["activity"]["at_least"]
+
+    def logged(n: int, counted: int) -> str:
+        if e["counted"] or n <= counted:
+            return f"{n:,}{'+' if plus and e['counted'] and n >= 10 else ''}"
+        return f"~{about(n, counted):,}"
+
+    def guessed(n: int, counted: int, part: int | None = None) -> str:
+        return f"~{about(n, counted, part):,}" if n > counted else f"{n:,}"
+
+    was = counts["fun"]
+    polite = f["please"] + f["thanks"]
+    if not e["counted"]:
+        polite = about(f["please"], was["please"]) + about(f["thanks"], was["thanks"])
+    return {
+        "polite": f"~{polite:,}" if not e["counted"] and polite > was["please"] + was["thanks"] else logged(polite, polite),
+        "shouty": logged(f["shouts"], was["shouts"]), "curious": logged(f["questions"], was["questions"]),
+        "fresh_start": guessed(f["clears"], was["clears"]),
+        "trigger_happy": guessed(e["redirects"]["interrupts"], counts["redirects"]["interrupts"],
+                                 sum(e["redirects"].values()) - sum(counts["redirects"].values())),
+        "ruthless": None if f["thanks"] else f"{e['prompts']:,}{'+' if plus else ''}",
+        "marathon": _length(counts["sessions"]["longest_minutes"]),
+    }
+
+
 def pick(p: dict) -> dict | None:
     """The habit furthest past its cut-off, as {id, label, line}, or None when no number gets there. A tie goes to the first."""
     best, top = None, 0.0
+    year = _over_the_year(p)
     for key, (value, shown) in measure(p).items():
         if value is None:
             continue
         h = HABITS[key]
         score = h["cutoff"] / max(value, 0.1) if h.get("lower_is_stronger") else value / h["cutoff"]
         if score >= 1 and score > top:
-            n = f"{shown:,}" if isinstance(shown, int) else shown
-            best, top = {"id": key, "label": h["label"], "line": h["line"].replace("{n}", n)}, score
+            n = year.get(key, f"{shown:,}" if isinstance(shown, int) else shown)
+            best, top = {"id": key, "label": h["label"], "line": h["line"].replace("{n}", n) if n else None}, score
     return best
 
 

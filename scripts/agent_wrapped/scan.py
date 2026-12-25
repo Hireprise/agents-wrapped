@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta
 
 from .engine import pp_claude, pp_codex
@@ -83,10 +84,12 @@ def scan(only: list[str] | None = None, now: float | None = None, year: int | No
         stats = claude_stats.read()
         hist = claude_year.read_history(w["year_start"], w["end"])
         counters = claude_year.read_counters()
+        messages = sum((s["messages"] for s in (whole or read) if not s.get("script")), Counter())
         found["claude-code"] = {
             "sessions": sessions, "whole": _clip(whole, w["end"]), "year_times": hist["times"] if hist else [], "no_year_log": not hist,
             "busy": {d for s in read + whole if not s.get("script") for d in s["days"]}, "stats": stats, "tokens": claude_stats.tokens(replies, stats, w),
-            "coverage_start": hist["earliest"] if hist else None,
+            "messages": messages, "whole_days": claude_stats.whole_days(stats, messages, hist["chats"] if hist else [], w),
+            "marks": hist["marks"] if hist else None, "coverage_start": hist["earliest"] if hist else None,
             "year": {"first_use": counters.get("first_use"), "prompts": len(hist["times"]) if hist else None,
                      "sessions": hist["sessions"] if hist else None, "launches": counters.get("launches"),
                      "projects": counters.get("projects"), "queued_messages": counters.get("queued_messages"),

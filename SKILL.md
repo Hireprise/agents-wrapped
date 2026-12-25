@@ -56,7 +56,11 @@ Keep it short:
 - The most surprising of the build's `facts`. Facts are counted on this machine and are not on the page or in the upload.
 - The `notes` from the build that matter to them, in a sentence or two: which part of the year each agent counts for, and what the logs no longer held.
 
-**Never call a 30-day number a year.** Claude Code deletes conversations after 30 days unless told not to. When `notes` says its counts are from the last 30 days, say so beside any hours, lines or small count you mention. Its tokens and active days can reach further back, through its saved statistics and prompt log; give the date they start from. Their type and how they work are always read from the last 30 days.
+**Never pass an estimate off as a count, or 30 days off as a year.** Claude Code deletes conversations after 30 days unless told not to.
+
+- When `notes` says that numbers with a ~ include an estimate, the page fills in the missing months. Say "about" with the hours, lines, files and tokens you mention, and that part of them is estimated.
+- When `notes` says instead that counts are from the last 30 days, say so beside any hours, lines or small count you mention. Tokens and active days can reach further back, through Claude Code's saved statistics and prompt log; give the date they start from.
+- Their type and how they work are always read from the last 30 days.
 
 Don't quote other prompts, `report.html` or the label batches in the chat, and don't offer the extras below.
 
@@ -87,7 +91,7 @@ Check with `AW sharpen status`: redo any batch in `missing`, and fix anything in
 
 ### "Keep my full history" (Claude Code only)
 
-Claude Code deletes transcripts after 30 days, which is why its hours and lines reach back no further. The other agents keep theirs. `AW history status` shows what is already on. Each of these changes `~/.claude/settings.json`, so run only what they asked for:
+Claude Code deletes transcripts after 30 days, which is why its older hours and lines are estimated or missing. The other agents keep theirs. `AW history status` shows what is already on. Each of these changes `~/.claude/settings.json`, so run only what they asked for:
 
 - `AW history keep-transcripts --yes` sets `cleanupPeriodDays` to 36500, so transcripts stay.
 - `AW history add-ledger-hook --yes` adds a SessionEnd hook that saves each session's counts, never its text, to `~/.agent-wrapped/ledger.jsonl`.

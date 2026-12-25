@@ -1,7 +1,8 @@
 """Claude Code's year: the prompt log (~/.claude/history.jsonl) and the lifetime counters in ~/.claude.json.
 
 Transcripts are deleted after cleanupPeriodDays (30 by default), but these two files are kept, so they carry the year cards.
-Only timestamps and counts are read from them; the prompt text in history.jsonl is never kept.
+Only timestamps and counts come out of them. Each prompt in history.jsonl is looked at once, on this machine, for the little
+counts (was there a please, a thank-you, a question mark?), and its text is dropped right there.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import os
 from datetime import datetime
 
 from ..engine.pp_common import BUILTIN_COMMANDS, parse_ts
+from ..stats import marks
 
 
 def config_dir() -> str:
@@ -52,11 +54,12 @@ def _is_prompt(display: str) -> bool:
 
 
 def read_history(start: float, end: float) -> dict | None:
-    """Timestamps of every prompt typed in [start, end) and the sessions they belong to; None when there is no log."""
+    """When every prompt in [start, end) was typed, how many sessions they belong to and the days of each (`chats`), and what
+    each prompt adds to the little counts ({time: marks}, without slash commands); None when there is no log."""
     p = os.path.join(config_dir(), "history.jsonl")
     if not os.path.isfile(p):
         return None
-    times, sessions, earliest = [], set(), None
+    times, chats, earliest, marked = [], {}, None, {}
     try:
         with open(p, encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -70,11 +73,14 @@ def read_history(start: float, end: float) -> dict | None:
                 if t is None:
                     continue
                 earliest = t if earliest is None else min(earliest, t)
-                if not (start <= t < end) or not _is_prompt(str(r.get("display") or "")):
+                text = str(r.get("display") or "")
+                if not (start <= t < end) or not _is_prompt(text):
                     continue
                 times.append(t)
+                if not text.lstrip().startswith("/"):
+                    marked[t] = marks(text)
                 if r.get("sessionId"):
-                    sessions.add(r["sessionId"])
+                    chats.setdefault(str(r["sessionId"]), set()).add(datetime.fromtimestamp(t).date())
     except OSError:
         return None
-    return {"times": sorted(times), "sessions": len(sessions), "earliest": earliest}
+    return {"times": sorted(times), "sessions": len(chats), "earliest": earliest, "marks": marked, "chats": list(chats.values())}
