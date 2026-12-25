@@ -66,7 +66,7 @@ RX = {
 
 SENSITIVE_RX = re.compile(r"(^|[\\/_.\-])(auth|authn|authz|authentication|authorization|oauth|secrets?|credentials?|payments?|billing|invoices?|migrations?|migrate|schema|infra|infrastructure|terraform|deploy|deploys|deployment|deployments|k8s|kubernetes|helm)([\\/_.\-]|$)|\.tf$|\.tfvars$|\.github[\\/]workflows|dockerfile", re.I)
 DOC_RX = re.compile(r"\.(md|mdx|txt|rst|adoc)$", re.I)
-INTERNAL_RX = re.compile(r"[\\/]\.claude[\\/](projects|plans|todos|shell-snapshots|statsig|ide)[\\/]|[\\/]\.codex[\\/]|\.(lock|min\.js|map|svg|csv)$|(^|[\\/])(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$", re.I)
+INTERNAL_RX = re.compile(r"[\\/]\.claude[\\/](projects|plans|todos|shell-snapshots|statsig|ide)[\\/]|[\\/]\.codex[\\/]|[\\/]\.?opencode[\\/]plans[\\/]|\.(lock|min\.js|map|svg|csv)$|(^|[\\/])(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$", re.I)
 SCRATCH_RX = re.compile(r"([\\/](temp|tmp)[\\/]|appdata[\\/]local[\\/]temp|scratchpad)", re.I)
 RM_RX = re.compile(r"\brm\s+((?:-{1,2}[A-Za-z-]+\s+)+)([^;&|\n]+)")
 PS_RM_RX = re.compile(r"\bRemove-Item\b([^;|\n]*)", re.I)

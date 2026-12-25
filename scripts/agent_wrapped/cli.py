@@ -24,7 +24,7 @@ import os
 import sys
 import webbrowser
 
-from . import __version__, api, history, pipeline, quotes, scan, store
+from . import __version__, api, facts, history, pipeline, quotes, scan, store
 from .engine import pp_labels
 from .engine.pp_common import read_json, write_json
 from .payload import coverage_note, preview, validate
@@ -64,7 +64,7 @@ def do_build(agents: list[str] | None, name: str | None, sharpened: bool, quiet:
     found = found or scan.scan(agents, progress=None if quiet else lambda m: print(f"  {m}...", flush=True))
     chosen = [a for a in scan.AGENTS if a in found["agents"] and (not agents or a in agents)]
     if not chosen:
-        return {"error": "No logs found for " + (", ".join(agents) if agents else "Claude Code, Codex, Cursor, Gemini CLI or Antigravity CLI") + " on this machine."}
+        return {"error": "No logs found for " + (", ".join(agents) if agents else "Claude Code, Codex, Cursor, OpenCode, Gemini CLI or Antigravity CLI") + " on this machine."}
     labels, problems = model_labels(sharpened)
     res = pipeline.analyze(found, chosen, labels, name)
     if res.get("error"):
@@ -75,9 +75,10 @@ def do_build(agents: list[str] | None, name: str | None, sharpened: bool, quiet:
     ideas = quotes.candidates(res["sessions"])
     quotes.save_candidates(ideas)
     return {"agents": chosen, "type": p["type"]["primary"], "secondary": p["type"]["secondary"], "badges": p["badges"],
-            "basis": p["type"]["basis"], "label_problems": problems[:10], "problems": res["problems"],
+            "fit": p["type"]["fit"], "thin": res["persona"]["thin"], "basis": p["type"]["basis"], "label_problems": problems[:10], "problems": res["problems"],
             "bytes": len(json.dumps(p, ensure_ascii=False).encode()), "payload": paths["payload"], "preview": paths["preview"],
             "report": paths["report"], "quotes": [q["text"] for q in p["quotes"]], "quote_candidates": ideas,
+            "facts": facts.find(res["sessions"], [t for a in chosen for t in found["agents"][a]["year_times"]]),
             "notes": [n for n in [*(found["agents"][a].get("note") for a in chosen), coverage_note(p)] if n]}
 
 
@@ -204,7 +205,7 @@ def run_all() -> int:
     found = scan.scan(progress=lambda m: print(f"  {m}...", flush=True))
     rows = [r for r in scan.summary(found) if r["sessions"]]
     if not rows:
-        print("No Claude Code, Codex, Cursor, Gemini CLI or Antigravity CLI sessions from the last 30 days were found on this machine.")
+        print("No Claude Code, Codex, Cursor, OpenCode, Gemini CLI or Antigravity CLI sessions from the last 30 days were found on this machine.")
         return 1
     for r in rows:
         print(f"  {r['label']}: {r['sessions']:,} sessions and {r['prompts']:,} prompts in the last 30 days")

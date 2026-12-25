@@ -12,6 +12,7 @@ import zlib
 
 from ..engine.pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_scratch, is_sensitive,
                                 parse_ts, runs, weakens_command)
+from ..engine.pp_edits import line_change, note_shell_writes
 
 IGNORED_PREFIXES = ("/", "?", "<session_context>", "<hook_context>")
 INTERRUPTED = "[The previous response was interrupted"
@@ -130,14 +131,16 @@ def _tool_event(tc: dict, t, cwd: str) -> dict:
         ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, cwd)})
         if weakens_command(cmd, ev["cls"]):
             ev["weaken"] = True
+        note_shell_writes(ev, cmd, cwd)
     elif name in ("replace", "write_file", "edit", "smart_edit"):
         path = str(args.get("file_path") or args.get("absolute_path") or "")
         rd = tc.get("resultDisplay") if isinstance(tc.get("resultDisplay"), dict) else {}
         stat = rd.get("diffStat") if isinstance(rd.get("diffStat"), dict) else {}
         add, rem = int(stat.get("model_added_lines") or 0), int(stat.get("model_removed_lines") or 0)
-        if not stat and name == "write_file":
-            add = len(str(args.get("content") or "").splitlines())
+        if not stat:
+            add, rem, _, _ = line_change(str(args.get("old_string") or ""), str(args.get("content") or args.get("new_string") or ""))
         ev.update({"name": "Write" if name == "write_file" else "Edit", "file": path, "add": add, "rem": rem,
+                   "edit_no_lines": not stat and not (add or rem),
                    "scratch": is_internal(path) or is_scratch(path), "sensitive": is_sensitive(path),
                    "instr": bool(INSTRUCTION_FILE_RX.search(path))})
         if int(stat.get("user_added_lines") or 0) + int(stat.get("user_removed_lines") or 0):

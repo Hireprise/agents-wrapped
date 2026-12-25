@@ -13,8 +13,8 @@ Claude Code (`~/.claude/projects/**/*.jsonl`, checked against version 2.1 logs):
 | Typed prompt | `type:"user"` with `origin.kind:"human"`; without `origin`, `turnOrigin:"human"`; in older logs `promptSource:"typed"`; with none of these, a non-meta user text entry. Dropped: `task-notification`/`peer`/`coordinator` origins, `isMeta`, `isSidechain`, compact summaries, tool results, `<system-reminder>` and other injected blocks. The VS Code extension writes `promptSource:"sdk"` for typed prompts, so never filter on `"typed"` alone. |
 | Scripts | sessions whose `entrypoint` starts with `sdk` (SDK, `claude -p`) are dropped |
 | Message sent mid-run | `attachment.type:"queued_command"` with `origin.kind:"human"` |
-| Rejection | tool result "The user doesn't want to proceed with this tool use", with `toolDenialKind:"user-rejected"` or `permissionDecision.source:"user_reject"`; the text after "the user said:" becomes a `reject_reason` turn |
-| Answer | `AskUserQuestion` tool result `"question"="answer"` pairs become an `answer` turn |
+| Rejection | tool result "The user doesn't want to proceed with this tool use", with `toolDenialKind:"user-rejected"` or `permissionDecision.source:"user_reject"`; the text after "the user said:" becomes a `reject_reason` turn. Only at the start of an error result: a file the agent reads can quote the same sentence |
+| Answer | `AskUserQuestion` tool result `"question"="answer"` pairs become an `answer` turn with only the answer; the question is the agent's |
 | Who decided a tool call | `permissionDecision.source`: `user_*` = a person, anything else = settings |
 | AI edit and size | `Edit`/`Write`/`MultiEdit`/`NotebookEdit` results: `+`/`-` lines of `toolUseResult.structuredPatch`, or the content of a created file; `userModified` |
 | Command and result | `Bash`/`PowerShell` `input.command`; failure is `is_error` or "Exit code N" |
@@ -25,7 +25,15 @@ Claude Code (`~/.claude/projects/**/*.jsonl`, checked against version 2.1 logs):
 | Reusable workflow | custom slash commands (`<command-name>`, built-ins excluded) and `Skill` calls |
 | Gate | `hook_success` attachments for `PostToolUse`, `PreToolUse`, `Stop`, `SubagentStop` |
 
-Codex (`~/.codex/sessions/**/rollout-*.jsonl`, **experimental**: written from the published format, not checked against many real files): `event_msg` `user_message` is the typed prompt; `function_call`/`local_shell_call` are commands with `metadata.exit_code`; `apply_patch` patches give edit size; `turn_aborted` is an interrupt; `approval_policy:"never"` means settings decided every call; `codex exec` sessions are dropped as scripts. Cursor and Antigravity are not read yet.
+Codex (`~/.codex/sessions/**/rollout-*.jsonl`, **experimental**: written from the published format, not checked against many real files): `event_msg` `user_message` is the typed prompt; `function_call`/`local_shell_call` are commands with `metadata.exit_code`; `patch_apply_end` events and `FileChange` items give every applied patch and its size, with the patch text in `apply_patch` calls, shell commands and code-mode scripts (`exec`) as the fallback; `turn_aborted` is an interrupt; `approval_policy:"never"` means settings decided every call; `codex exec` sessions are dropped as scripts.
+
+**An edit counts however it was made.** A missed one makes a building task look like a question, so besides the edit tools the readers count:
+
+- files a shell command wrote: a heredoc or `echo` into a file, `sed -i`, `Set-Content`, or an inline script that changes a source file. Temp folders, logs and targets that can't be worked out are left out.
+- edits by subagents, which go to the task that started them. Their tool calls, checks and commits don't.
+- edits whose lines the log leaves out (Antigravity, some Cursor edits, `sed -i`, `git apply`). They add no lines, and make the task at least C1. Delegation isn't scored when no edit in the task has a known size, and Autonomy leaves lines out when the logs hold none.
+
+Cursor's newer edits (`edit_file_v2`) are sized from the copies of the file it keeps before and after.
 
 Never scored: prompt length, grammar, spelling, politeness, language; tokens, cost, hours, streaks, time of day; permission mode, auto-approval or interrupt counts on their own; anything the agent did on its own; model or effort settings; AI-text detectors.
 
@@ -96,7 +104,7 @@ Per C1–C3 task: f = mean(D1, D2), v = mean(D5 and the task's episode scores), 
 
 ## 7. Archetypes
 
-Measures: **A** autonomy = mean of `min(1, log2(1 + tool calls per human turn) / log2(41))`, `min(1, AI lines per human turn / 200)`, and the share of tool calls decided by settings (dropped when no decisions are logged). **O** = share of C1–C3 edit batches with any covering check. **P** = share of C2/C3 tasks with a plan. **Q** = share of turns typed `understand`, and share of question tasks. **T** = median human turns per C1–C3 task. **X** = orchestration rating. **RO** = (rejections + own edits) per batch.
+Measures: **A** autonomy = mean of `min(1, log2(1 + tool calls per human turn) / log2(41))`, `min(1, AI lines per human turn / 200)`, and the share of tool calls decided by settings (dropped when no decisions are logged). **O** = share of C1–C3 edit batches with any covering check. **P** = share of C2/C3 tasks with a plan. **Q** = share of turns that ask something (typed `understand`, or a new task opened with a question), and share of tasks that ask something and edit nothing. A push, a deploy or a test run edits nothing either, but isn't a question. **T** = median human turns per C1–C3 task. **X** = orchestration rating. **RO** = (rejections + own edits) per batch.
 
 Each condition scores 1 when met by a tenth of its range (A, O, P, Q: 1; Context, Steering: 100; T: 10; X: 4), 0 when missed by that much, linearly between. Fit = lowest condition.
 
@@ -105,12 +113,14 @@ Each condition scores 1 when met by a tenth of its range (A, O, P, Q: 1; Context
 | Orchestrator | A ≥ 0.6, O ≥ 0.6, X ≥ 2 | delegator |
 | Architect | P ≥ 0.6, Context ≥ 75, T ≤ 4 | pair_programmer |
 | Reviewer | O ≥ 0.75, A ≤ 0.6, RO ≥ 0.25 | pair_programmer |
-| Investigator | Q turns ≥ 0.3 or question tasks ≥ 0.4 | occasional_lookup |
+| Investigator | Q turns ≥ 0.3, question tasks ≥ 0.4 | occasional_lookup |
 | Pair Programmer | T ≥ 6, 0.3 ≤ A ≤ 0.6, Steering ≥ 55 | pair_programmer |
 | Delegator | A ≥ 0.6, T ≤ 3, 0.35 ≤ O ≤ 0.6 | delegator |
 | Autopilot (private) | A ≥ 0.6, O on C2/C3 < 0.35, a loop of 4+ or a weakened check | autopilot |
 
-Primary = best public fit ≥ 0.5, secondary = next ≥ 0.5; below that the style is "mixed". Autopilot is only ever a private coaching note. Projects with 5+ scored tasks get their own archetype.
+Everyone gets a type. Primary = best fit. Where fits tie, as when nothing fits in full, the conditions are scored again three times as gradually (three tenths of the range either side) and the best average decides. Secondary = the next in the same order whose gradual average is ≥ 0.5 with no condition at 0. A low fit means the nearest type, not a strong match. In the local report Autopilot is only ever a private coaching note; the Wrapped shows it as the Vibe Coder. Projects with 5+ scored tasks get their own archetype.
+
+**Near ties, on the cards only.** Delegator and Orchestrator meet at O = 0.6, so a few checks either way can swap them from one day to the next. When Delegator leads Orchestrator by 0.05 or less, the card says Orchestrator, with a streak of Delegator, for someone who runs a team of agents: 10+ subagents started and 3+ agents at work at once in the last 30 days. The scores themselves don't change.
 
 ## 8. Tiers
 

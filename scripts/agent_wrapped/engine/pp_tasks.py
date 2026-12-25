@@ -4,10 +4,11 @@ from __future__ import annotations
 import os
 import re
 
-from .pp_common import (ALLOWED_SPAN, CHECK_CLASSES, CONTEXT_NEEDED, CORE_LINES, EDIT_TOOLS, PASTE_CPS, RUN_CLASSES,
+from .pp_common import (ALLOWED_SPAN, CHECK_CLASSES, CONTEXT_NEEDED, CORE_LINES, PASTE_CPS, RUN_CLASSES,
                        RX, SIZE_WEIGHT, TASK_GAP_S, is_code_path, is_test_path, local_date, looks_like_log_or_code,
                        mean, quote, r_half_up, split_pastes)
-from .pp_labels import GENERIC_RETRY_RX
+from .pp_edits import is_edit
+from .pp_labels import GENERIC_RETRY_RX, asks
 
 REACT_TYPES = {"steer", "correct", "verify_request", "understand", "error_paste"}
 CONTEXT_POINTS = ["names_target", "states_constraint", "states_done", "gives_evidence", "points_to_material"]
@@ -46,18 +47,23 @@ def segment(session: dict, labels: dict) -> list[dict]:
 
 
 def _is_edit(ev) -> bool:
-    return (ev.get("k") == "tool" and ev.get("name") in EDIT_TOOLS and not ev.get("rejected") and not ev.get("err")
-            and not ev.get("scratch") and (ev.get("add", 0) + ev.get("rem", 0)) > 0)
+    return is_edit(ev) and (ev.get("add", 0) + ev.get("rem", 0) > 0 or bool(ev.get("edit_no_lines")))
 
 
 def _files(ev):
     return [f for f in (ev.get("files") or [ev.get("file")]) if f] or [""]
 
 
-def _size(lines: int, nfiles: int, has_edits: bool, bump: bool) -> str:
+def _covers(check: tuple, last: int) -> bool:
+    """A check covers the edits before it, and the edit its own command made: a script that changes a file, then tests it."""
+    return check[0] > last or (check[0] == last and check[2] == "run")
+
+
+def _size(lines: int, nfiles: int, has_edits: bool, bump: bool, unknown: bool = False) -> str:
     if not has_edits:
         return "Q"
-    if nfiles <= 1 and lines <= 20:
+    # an edit whose lines the log leaves out can't be called trivial
+    if nfiles <= 1 and lines <= 20 and not unknown:
         size = "C0"
     elif nfiles <= 3 and lines <= 150:
         size = "C1"
@@ -97,7 +103,7 @@ def analyse(task: dict, labels: dict) -> dict:
     files = sorted({f for ev in edits for f in _files(ev) if f})
     destructive = [ev for ev in evs if ev.get("k") == "tool" and ev.get("cls") == "destructive" and not ev.get("rejected")]
     sensitive_edits = [ev for ev in edits if ev.get("sensitive")]
-    size = _size(lines, len(files), bool(edits), bool(sensitive_edits or destructive))
+    size = _size(lines, len(files), bool(edits), bool(sensitive_edits or destructive), any(ev.get("edit_no_lines") for ev in edits))
     first_edit_pos = pos[id(edits[0])] if edits else len(evs)
     standing = bool(s.get("standing_checks")) or any(ev.get("k") == "hook" for ev in evs)
 
@@ -140,7 +146,7 @@ def analyse(task: dict, labels: dict) -> dict:
             elif k == "hook":
                 checks.append((p, 0.5, "run", "hook"))
     for b in batches:
-        after = [c for c in checks if c[0] > b["last"]]
+        after = [c for c in checks if _covers(c, b["last"])]
         b["credit"] = max((c[1] for c in after), default=0.0)
         b["full"] = any(c[1] == 1.0 for c in after)
 
@@ -151,16 +157,19 @@ def analyse(task: dict, labels: dict) -> dict:
            "opener": quote(segs[0]["h"].get("text") or "", 110) if segs else "",
            "label_src": sorted({sg["lab"].get("src", "none") for sg in segs}),
            "scores": {}, "notes": [], "coaching": []}
-    w_tools = [ev for ev in evs if ev.get("k") == "tool"]
+    w_tools = [ev for ev in evs if ev.get("k") == "tool" and not ev.get("sub")]
     out["tool_calls"] = len(w_tools)
     out["decided_person"] = sum(1 for ev in w_tools if ev.get("by") == "person")
     out["decided_settings"] = sum(1 for ev in w_tools if ev.get("by") == "settings")
+    out["unsized"] = any(ev.get("edit_no_lines") for ev in edits)
     out["parallel"] = any(ev.get("parallel") for ev in w_tools)
     out["skills"] = [ev.get("skill") for ev in w_tools if ev.get("skill")]
     out["covered_batches"] = sum(1 for b in batches if b["credit"] > 0)
     out["rejections"] = sum(1 for ev in w_tools if ev.get("rejected"))
     out["own_edits"] = sum(1 for ev in evs if ev.get("k") == "own_edit") + sum(1 for ev in edits if ev.get("user_mod"))
     out["understand_turns"] = sum(1 for sg in segs if sg["type"] == "understand")
+    # a session's first turn is always labelled new_task, so a question asked there has to be read from its words
+    out["asked_turns"] = sum(1 for sg in segs if sg["type"] == "understand" or (sg["type"] == "new_task" and asks(sg["h"].get("text") or "")))
     out["turn_types"] = [sg["type"] for sg in segs]
 
     # D1 context
@@ -273,7 +282,9 @@ def analyse(task: dict, labels: dict) -> dict:
             sc = 3
         else:
             sc = 2
-        out["scores"]["delegation"] = sc
+        # unknown lines would read as a short leash
+        if not all(ev.get("edit_no_lines") for ev in edits):
+            out["scores"]["delegation"] = sc
         out["unreviewed_span"] = worst
         out["allowed_span"] = allowed
         out["uncovered_risky"] = list(dict.fromkeys(uncovered))[:5]
@@ -386,7 +397,7 @@ def analyse(task: dict, labels: dict) -> dict:
         own = any(ev.get("k") == "own_edit" for ev in evs) or any(ev.get("user_mod") for ev in edits)
         self_commit = any(ev.get("k") == "human_cmd" and ev.get("cls") == "commit" for ev in evs)
         last_b = batches[-1]["last"] if batches else -1
-        tested = any(c[1] == 1.0 and c[2] == "run" and c[0] > last_b for c in checks)
+        tested = any(c[1] == 1.0 and c[2] == "run" and _covers(c, last_b) for c in checks)
         skimmed = any(c[1] == 1.0 and c[2] == "review" for c in checks) or any("cites_specific_output" in sg["checks"] for sg in after)
         out["scores"]["ownership"] = 3 if (asked or own or self_commit) else 2 if tested else 1 if skimmed else 0
         out["ownership_basis"] = ("asked how or why" if asked else "edited it themselves" if own else "wrote the commit"

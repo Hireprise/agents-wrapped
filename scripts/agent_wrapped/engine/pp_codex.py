@@ -11,12 +11,15 @@ import zlib
 from collections import Counter
 
 from .pp_claude import ABSOLUTELY_RIGHT_RX, instruction_file, standing_check_files
-from .pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_sensitive, parse_ts, weakens,
-                       weakens_command)
+from .pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_sensitive, parse_ts, patch_counts,
+                       weakens, weakens_command)
+from .pp_edits import find_patch, note_shell_writes, without_patches
 
 INJECTED = ("<user_instructions>", "<environment_context>", "# AGENTS.md instructions", "<turn_aborted>")
 REJECT_RX = re.compile(r"rejected by user|denied by user|user denied|aborted by user", re.I)
 PATCH_FILE_RX = re.compile(r"^\*\*\* (Add|Update|Delete) File: (.+)$", re.M)
+# In code mode the model writes JavaScript that calls the tools, so its shell commands are strings inside a script.
+SCRIPT_CMD_RX = re.compile(r"\b(?:cmd|command)[\"']?\s*:\s*(\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)", re.S)
 
 
 def _zstd_open(path: str):
@@ -156,6 +159,67 @@ def _patch_stats(patch: str):
     return added, removed, added_to_existing, files
 
 
+def _script_commands(script: str) -> str:
+    out = []
+    for m in SCRIPT_CMD_RX.finditer(script):
+        raw = m.group(1)
+        try:
+            out.append(json.loads(raw) if raw[0] == '"' else raw[1:-1].replace("\\n", "\n"))
+        except ValueError:
+            out.append(raw[1:-1])
+    return "\n".join(out)
+
+
+def applied_changes(r: dict) -> tuple[str, dict] | None:
+    """(call id, {path: change}) of a row saying how a patch went, with no changes when it failed: patch_apply_end in legacy
+    rollouts, a FileChange item in paginated ones. Codex writes one for every patch, whichever tool made it."""
+    p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+    if r.get("type") != "event_msg":
+        return None
+    if p.get("type") == "item_completed" and isinstance(p.get("item"), dict) and p["item"].get("type") == "FileChange":
+        p, call = p["item"], str(p["item"].get("id") or "")
+    elif p.get("type") == "patch_apply_end":
+        call = str(p.get("call_id") or "")
+    else:
+        return None
+    failed = p.get("success") is False or p.get("status") not in (None, "completed") or not isinstance(p.get("changes"), dict)
+    return call, {} if failed else p["changes"]
+
+
+def _note_files(ev: dict, files: list[str]) -> None:
+    ev.update({"name": "apply_patch", "files": files, "file": files[0] if files else "",
+               "scratch": all(is_internal(f) for f in files) if files else False,
+               "sensitive": any(is_sensitive(f) for f in files), "instr": any(INSTRUCTION_FILE_RX.search(f) for f in files)})
+
+
+def _note_patch(ev: dict, patch: str) -> None:
+    added, removed, added_to_existing, files = _patch_stats(patch)
+    ev.update({"add": len(added), "rem": len(removed), "weaken": weakens(added_to_existing, removed)})
+    _note_files(ev, files)
+
+
+def _note_applied(ev: dict, changes: dict) -> None:
+    """Add the changes that reached the disk; the first replaces what the call's own text suggested."""
+    if not ev.get("applied"):
+        ev.update({"add": 0, "rem": 0, "files": [], "applied": True})
+    for path, c in changes.items():
+        if not isinstance(c, dict):
+            continue
+        kind = c.get("type")
+        if kind == "update":
+            add, rem, added, removed = patch_counts(str(c.get("unified_diff") or "").splitlines())
+            ev["weaken"] = ev.get("weaken") or weakens(added, removed)
+        else:
+            ev["edit_no_lines"] = ev.get("edit_no_lines") or kind not in ("add", "delete")
+            n = len(str(c.get("content") or "").splitlines())
+            add, rem = (0, n) if kind == "delete" else (n, 0)
+        ev["add"] += add
+        ev["rem"] += rem
+        if path not in ev["files"]:
+            ev["files"].append(path)
+    _note_files(ev, ev["files"])
+
+
 def read_session(path: str, cutoff: float | None = None) -> dict | None:
     rows = []
     try:
@@ -188,7 +252,8 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
     has_event_user = any(user_text(r) is not None for r in rows)
     has_usage_records = any(r.get("type") == "token_usage_record" for r in rows)
     seen_responses: set = set()
-    events, calls = session["events"], {}
+    logs_changes = any(applied_changes(r) is not None for r in rows)
+    events, calls, running = session["events"], {}, {}
     last_agent, last_agent_t, policy, sandboxed, prev_t = "", None, None, False, None
     model, models, tok = str(meta.get("model") or ""), Counter(), {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     for row_no, r in enumerate(rows):
@@ -257,6 +322,19 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
             if model and not has_usage_records:
                 models[model] += 1
             continue
+        done = applied_changes(r)
+        if done is not None and not done[1]:
+            if done[0] in calls:
+                calls[done[0]]["patch_failed"] = True
+            continue
+        if done is not None:
+            # a patch made from a script or the shell has its own id, so it belongs to the call that is still running
+            ev = calls.get(done[0]) or next(reversed(running.values()), None)
+            if ev is None:
+                ev = {"k": "tool", "t": t, "add": 0, "rem": 0, "err": False, "by": "settings" if policy == "never" else None, "rejected": False}
+                events.append(ev)
+            _note_applied(ev, done[1])
+            continue
         if typ == "event_msg" and pt == "turn_aborted":
             events.append({"k": "interrupt", "t": t})
             continue
@@ -274,34 +352,40 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
                         patch = json.loads(patch).get("input", "")
                     except (ValueError, AttributeError):
                         pass
-                added, removed, added_to_existing, files = _patch_stats(patch)
-                ev.update({"name": "apply_patch", "add": len(added), "rem": len(removed), "files": files,
-                           "file": files[0] if files else "", "weaken": weakens(added_to_existing, removed)})
-                ev["scratch"] = all(is_internal(f) for f in files) if files else False
-                ev["sensitive"] = any(is_sensitive(f) for f in files)
-                ev["instr"] = any(INSTRUCTION_FILE_RX.search(f) for f in files)
+                _note_patch(ev, patch)
             else:
-                cmd = _cmd_from_args(body)
+                text = _cmd_from_args(body)
+                patch = "" if logs_changes else find_patch(text)
+                cmd = without_patches(text)
+                if name == "exec":
+                    nested = _script_commands(cmd)
+                    if nested:
+                        cmd, ev["name"] = nested, "exec_command"
                 if cmd:
                     ev["cmd"] = clip(cmd, 300)
                     ev["cls"] = classify_command(cmd, cwd)
                     ev["sandbox"] = sandboxed
                     if weakens_command(cmd, ev["cls"]):
                         ev["weaken"] = True
+                    note_shell_writes(ev, cmd, cwd)
                 elif name in ("spawn_agent", "delegate"):
                     ev["parallel"] = True
-            calls[p.get("call_id")] = ev
+                if patch:
+                    _note_patch(ev, patch)
+            calls[p.get("call_id")] = running[p.get("call_id")] = ev
             events.append(ev)
             continue
         if typ == "response_item" and pt in ("function_call_output", "custom_tool_call_output", "local_shell_call_output"):
             ev = calls.get(p.get("call_id"))
+            running.pop(p.get("call_id"), None)
             if ev is None:
                 continue
             out, code = _output(p.get("output"))
-            if REJECT_RX.search(out[:300]):
+            # a command that ran can print the same words, from a file it read
+            if code != 0 and REJECT_RX.search("\n".join(out.splitlines()[:2])[:300]):
                 ev["rejected"], ev["by"] = True, "person"
             else:
-                ev["err"] = bool(code) if code is not None else False
+                ev["err"] = bool(code) if code is not None else bool(ev.get("patch_failed"))
             continue
     times = [ev["t"] for ev in events if ev.get("t")]
     session["start"] = min(times) if times else None

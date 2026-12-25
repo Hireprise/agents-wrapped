@@ -11,6 +11,7 @@ from collections import Counter
 from .pp_common import (BUILTIN_COMMANDS, EDIT_TOOLS, INSTRUCTION_FILE_RX, PARALLEL_TOOLS, SHELL_TOOLS,
                        UI_CHECK_TOOL_RX, classify_command, clip, is_internal, is_scratch, is_sensitive, parse_ts,
                        patch_counts, runs, weakens, weakens_command)
+from .pp_edits import line_change, note_shell_writes
 
 INJECT_RX = re.compile(r"<(system-reminder|browser_instruction|ide_selection|ide_opened_file|ide_diagnostics|user-prompt-submit-hook|local-command-caveat|command-message|command-name|command-args|local-command-stdout)>.*?</\1>", re.S)
 CMD_NAME_RX = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>")
@@ -18,7 +19,7 @@ CMD_ARGS_RX = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 BASH_IN_RX = re.compile(r"<bash-input>(.*?)</bash-input>", re.S)
 BASH_ERR_RX = re.compile(r"<bash-stderr>(.*?)</bash-stderr>", re.S)
 EXIT_RX = re.compile(r"^\s*(Exit code|exit code:?)\s*([1-9]\d*)", re.M)
-REJECT_TEXT = "doesn't want to proceed with this tool use"
+REJECT_TEXT = "The user doesn't want to proceed with this tool use"
 SAID_RX = re.compile(r"the user said:\s*(.+)$", re.S | re.I)
 ANSWER_RX = re.compile(r'"([^"]{1,300})"\s*=\s*"([^"]{1,600})"')
 FORMATTER_RX = re.compile(r"git (checkout|switch|pull|merge|rebase|stash|reset|restore|cherry-pick|am)\b|prettier|black\b|ruff format|eslint --fix|gofmt|cargo fmt|npm (i|install|ci)\b|pnpm i|yarn install|sed -i|codemod", re.I)
@@ -162,6 +163,7 @@ def _tool_event(t, block, cwd):
         ev["cls"] = classify_command(cmd, cwd)
         if weakens_command(cmd, ev["cls"]):
             ev["weaken"] = True
+        note_shell_writes(ev, cmd, cwd)
     elif name in EDIT_TOOLS:
         path = str(inp.get("file_path") or inp.get("notebook_path") or "")
         ev["file"] = path
@@ -193,11 +195,12 @@ def _fill_result(ev, block, e):
     elif src:
         ev["by"] = "settings"
     kind = e.get("toolDenialKind")
-    if REJECT_TEXT in text and (kind in (None, "user-rejected") or src == "user_reject"):
+    # only at the start of an error: a file the agent reads can quote the same sentence
+    if block.get("is_error") and text.startswith(REJECT_TEXT) and (kind in (None, "user-rejected") or src == "user_reject"):
         ev["rejected"] = True
         ev["by"] = "person"
         m = SAID_RX.search(text)
-        return ("reject_reason", m.group(1).strip()) if m else None
+        return ("reject_reason", m.group(1).strip(), "") if m else None
     if kind == "interrupted":
         ev["interrupted"] = True
         return None
@@ -227,7 +230,7 @@ def _fill_result(ev, block, e):
     if ev.get("name") == "AskUserQuestion" and not ev["err"]:
         answers = ANSWER_RX.findall(text)
         if answers:
-            return ("answer", "\n".join(f"{q.strip()}: {a.strip()}" for q, a in answers))
+            return ("answer", "\n".join(a.strip() for _, a in answers), "\n".join(q.strip() for q, _ in answers))
     return None
 
 
@@ -298,10 +301,11 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
     pending_bash = None
     session["absolutely_right"] = 0
 
-    def human(t, text, via, raw="", imgs=0, cmd=None, att_file=False):
+    def human(t, text, via, raw="", imgs=0, cmd=None, att_file=False, asked=""):
+        # an answer replies to the agent's question, which is the agent's words
         events.append({"k": "human", "t": t, "id": f"{sid[:8]}{zlib.crc32(path.encode()) & 0xffff:04x}-{row_no:05d}", "via": via, "text": text.strip(),
                        "sel": "<ide_selection>" in raw, "open_file": "<ide_opened_file>" in raw, "img": imgs,
-                       "att_file": att_file, "cmd": cmd, "mode": mode, "prev_agent": clip(last_agent_text[-600:], 600),
+                       "att_file": att_file, "cmd": cmd, "mode": mode, "prev_agent": clip((asked or last_agent_text)[-600:], 600),
                        "since_agent": (t - last_agent_t) if (t and last_agent_t) else None})
         shell_since_human.clear()
 
@@ -356,7 +360,7 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
                         ev["t_end"] = t
                     got = _fill_result(ev, b, e)
                     if got:
-                        human(t, got[1], got[0], raw=got[1])
+                        human(t, got[1], got[0], raw=got[1], asked=got[2])
                 continue
             raw = text
             stripped = raw.strip()
@@ -441,10 +445,38 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
     return session
 
 
+def _subagent_edit(t: float, block: dict, cwd: str | None, written: dict[str, str]) -> dict | None:
+    """A subagent's edit as an event for its parent session. Subagent logs leave out the diff, so the lines come from
+    what it asked for; `written` holds its earlier versions of a file, so writing one again counts only what changed."""
+    ev = _tool_event(t, block, cwd)
+    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+    if ev["name"] in EDIT_TOOLS:
+        path = ev["file"]
+        if ev["name"] == "Write":
+            pairs = [(written.get(path, ""), str(inp.get("content") or ""))]
+            written[path] = pairs[0][1]
+        else:
+            pairs = [(str(x.get("old_string") or ""), str(x.get("new_string") or ""))
+                     for x in (inp.get("edits") if isinstance(inp.get("edits"), list) else [inp]) if isinstance(x, dict)]
+        for old, new in pairs if ev["name"] != "NotebookEdit" else []:
+            add, rem, added, removed = line_change(old, new)
+            ev["add"] += add
+            ev["rem"] += rem
+            ev["weaken"] = ev.get("weaken") or bool(old and weakens(added, removed))
+    elif not ev.get("wrote"):
+        return None
+    # only its edits belong to the parent: a check or a commit a subagent ran isn't one the person saw
+    ev.pop("cls", None)
+    if ev.get("wrote"):
+        ev.pop("weaken", None)
+    ev["sub"] = True
+    return ev
+
+
 def subagent_files(root: str, cutoff: float | None = None, extra: dict | None = None) -> tuple[dict[str, list[float]], list[tuple[float, str, str]]]:
     """Start time of each subagent transcript per parent session, and every file a subagent edited.
 
-    When `extra` is a dict, it also collects each parent's subagent replies and running spans there.
+    When `extra` is a dict, it also collects each parent's subagent replies, running spans and edits there.
     """
     starts: dict[str, list[float]] = {}
     edits: list[tuple[float, str, str]] = []
@@ -459,8 +491,9 @@ def subagent_files(root: str, cutoff: float | None = None, extra: dict | None = 
             try:
                 if cutoff and os.path.getmtime(p) < cutoff:
                     continue
-                first, times = None, []
-                replies = extra.setdefault(parent, {"replies": {}, "spans": []})["replies"] if extra is not None else None
+                first, times, calls, written = None, [], {}, {}
+                got = extra.setdefault(parent, {"replies": {}, "spans": [], "edits": []}) if extra is not None else None
+                replies = got["replies"] if got is not None else None
                 with open(p, encoding="utf-8", errors="replace") as fh:
                     for line in fh:
                         try:
@@ -478,11 +511,20 @@ def subagent_files(root: str, cutoff: float | None = None, extra: dict | None = 
                             note_reply(replies, e)
                         if e.get("type") == "assistant" and ts:
                             for b in (e.get("message") or {}).get("content") or []:
-                                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in EDIT_TOOLS:
-                                    inp = b.get("input") if isinstance(b.get("input"), dict) else {}
-                                    fp = inp.get("file_path") or inp.get("notebook_path")
-                                    if fp:
-                                        edits.append((ts, str(fp), "sub:" + parent))
+                                if not (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in EDIT_TOOLS | SHELL_TOOLS):
+                                    continue
+                                ev = _subagent_edit(ts, b, e.get("cwd"), written)
+                                if ev is None:
+                                    continue
+                                calls[b.get("id")] = ev
+                                edits += [(ts, f, "sub:" + parent) for f in ev.get("files") or [ev.get("file")] if f]
+                        elif e.get("type") == "user" and calls:
+                            for b in _content((e.get("message") or {}).get("content"))[3]:
+                                ev = calls.get(b.get("tool_use_id"))
+                                if ev is not None:
+                                    _fill_result(ev, b, e)
+                if got is not None:
+                    got["edits"] += [ev for ev in calls.values() if not (cutoff and ev["t"] < cutoff)]
                 if first:
                     starts.setdefault(parent, []).append(first)
                     if extra is not None:
@@ -517,6 +559,8 @@ def read_all(root: str, cutoff: float | None, project_filter: str | None = None)
             got = sub_extra.get(s["id"]) or {}
             s["subagent_replies"] = sum_replies(got.get("replies") or {})
             s["subagent_spans"] = got.get("spans") or []
+            # taken once, so a session saved in two files doesn't count its subagents' edits twice
+            add_subagent_edits(s, got.pop("edits", None) or [])
             seen_ids[s["id"]] += 1
             sessions.append(s)
     for s in sessions:
@@ -525,19 +569,32 @@ def read_all(root: str, cutoff: float | None, project_filter: str | None = None)
     return sessions
 
 
+def add_subagent_edits(session: dict, edits: list[dict]) -> None:
+    """Put each subagent edit where it happened among the parent's events, so it belongs to the task that asked for it."""
+    if not edits or not any(ev.get("k") == "human" for ev in session["events"]):
+        return
+    out, waiting = [], sorted(edits, key=lambda ev: ev["t"], reverse=True)
+    for ev in session["events"]:
+        while waiting and ev.get("t") and waiting[-1]["t"] < ev["t"]:
+            out.append(waiting.pop())
+        out.append(ev)
+    session["events"] = out + waiting[::-1]
+
+
 def _norm(p: str) -> str:
     return (p or "").replace("\\", "/").lower()
 
 
 def drop_agent_written_own_edits(sessions: list[dict], extra_edits: list[tuple[float, str, str]]) -> None:
-    """A file change another session or a subagent made shows up as edited_text_file too; it isn't the person's edit."""
+    """A file change made by another session, a subagent or the agent's own shell command shows up as edited_text_file
+    too; it isn't the person's edit."""
     idx: dict[str, list[tuple[float, str]]] = {}
     for s in sessions:
         for ev in s["events"]:
-            if ev.get("k") == "tool" and ev.get("name") in EDIT_TOOLS and ev.get("t"):
+            if ev.get("k") == "tool" and (ev.get("name") in EDIT_TOOLS or ev.get("wrote")) and ev.get("t"):
                 for f in ev.get("files") or [ev.get("file")]:
                     if f:
-                        idx.setdefault(_norm(f), []).append((ev.get("t_end") or ev["t"], s["id"]))
+                        idx.setdefault(_norm(f), []).append((ev.get("t_end") or ev["t"], "shell" if ev.get("wrote") else s["id"]))
     for ts, f, who in extra_edits:
         idx.setdefault(_norm(f), []).append((ts, who))
     for s in sessions:

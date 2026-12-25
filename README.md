@@ -2,7 +2,7 @@
 
 Your year with AI coding agents, as cards you can share.
 
-Paste this into Claude Code, Codex, Cursor, Gemini CLI or Antigravity CLI:
+Paste this into Claude Code, Codex, Cursor, OpenCode, Gemini CLI or Antigravity CLI:
 
 ```
 Make my Agent Wrapped and put it online: read https://agent-wrapped-ten.vercel.app/agent.md and follow it. No questions, just send me the link.
@@ -51,6 +51,7 @@ To keep it as a skill, clone this repo to `~/.claude/skills/agent-wrapped` (Clau
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` | The same files, timestamps only |
 | Cursor | `state.vscdb` in Cursor's `globalStorage`, read from a copy | The same database, timestamps only |
 | Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | `logs.json` in each project folder |
+| OpenCode | `~/.local/share/opencode/opencode*.db`, or under `$XDG_DATA_HOME` | The same database |
 | Antigravity CLI | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript*.jsonl` | The same transcripts |
 
 Only the terminal writes Claude Code's prompt log. If you mostly use Claude Code in VS Code, it counts for the last 30 days on the year cards, while every other agent still counts for as far back as its logs go. The page says which part of the year each agent covers.

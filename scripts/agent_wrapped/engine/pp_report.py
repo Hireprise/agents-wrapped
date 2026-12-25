@@ -32,7 +32,7 @@ MEASURE_TEXT = {"A": ("Autonomy", "How much the agent does per human turn: tool 
                 "O": ("Oversight", "Share of AI edit batches covered by a human check."),
                 "P": ("Planning", "Share of medium and large tasks with a plan before the first edit."),
                 "Q_turns": ("Questions", "Share of human turns that ask how or why."),
-                "Q_tasks": ("Question tasks", "Share of tasks with no edits at all."),
+                "Q_tasks": ("Question tasks", "Share of tasks where the person asked something and nothing was edited."),
                 "T": ("Turns", "Median human turns per small-or-larger task."),
                 "X": ("Orchestration", "Orchestration points, 0 to 4."),
                 "RO": ("Hands-on", "Rejections plus the person's own edits, per edit batch.")}
@@ -273,7 +273,7 @@ def render_html(card, detail, world, stack):
 <ul class="list small">
 <li>{w['sessions']} interactive sessions; scripted runs (SDK, <code>claude -p</code>, <code>codex exec</code>) were dropped.</li>
 <li>{w['human_turns']} prompts typed by a person. Tool results, reminders, agent notifications and subagent transcripts are never counted as the person's.</li>
-<li>Tasks by size: {E(', '.join(f'{k} {v}' for k, v in sorted(w['tasks_by_size'].items())))}. Q is a question (no edits), C0 trivial (not scored), C1 small, C2 medium, C3 large; sensitive paths move a task up one size.</li>
+<li>Tasks by size: {E(', '.join(f'{k} {v}' for k, v in sorted(w['tasks_by_size'].items())))}. Q had no edits, C0 trivial (not scored), C1 small, C2 medium, C3 large; sensitive paths move a task up one size.</li>
 <li>Turn labels: {lab.get('model', 0)} turns labelled by the model in this session, {lab.get('pattern', 0)} by patterns ({_pct(lab.get('model_share_in_tasks'))} model coverage). Below half, label-based dimensions drop one confidence step.</li>
 <li>Integrity confidence {_num(card['integrity']['confidence'])}{(': ' + E('; '.join(card['integrity']['reasons']))) if card['integrity']['reasons'] else ': no signals'}.</li>
 <li>Publishable profile (15 sessions on 3 days, 5 dimensions scored): {'yes' if card['publishable']['ok'] else 'not yet'}.</li></ul>
@@ -292,7 +292,7 @@ def render_md(card, detail, world, stack):
     out = ["# AI coding profile (self-reported)", "",
            f"{w['sessions']} sessions on {w['days']} days, {w['from']} to {w['to']}; {w['tasks']} tasks from {w['human_turns']} typed prompts. Tools: {', '.join(w['tools'])}.", "",
            f"- **Level:** {('L' + str(lv['value']) + ' ' + lv['name']) if lv['value'] else 'not enough evidence'} ({lv['basis']}){(' — ' + lv['note']) if lv.get('note') else ''}",
-           f"- **Archetype:** {ARCH_LABEL.get(arch['primary'], 'mixed style')}" + (f" (fit {arch['fit']:.2f}" + (f"; then {ARCH_LABEL[arch['secondary']]} {arch['fit_2']:.2f}" if arch.get('secondary') else "") + ")" if arch['primary'] else ""),
+           f"- **Archetype:** {ARCH_LABEL.get(arch['primary'], 'mixed style')}" + (f" (fit {arch['fit']:.2f}" + (f"; then {ARCH_LABEL[arch['secondary']]}" if arch.get('secondary') else "") + ")" if arch['primary'] else ""),
            "- **Sub-skills (0–4):** " + ", ".join(f"{k} {'—' if v is None else v}" for k, v in card["subskills"].items()),
            f"- **Integrity confidence:** {card['integrity']['confidence']}" + (f" ({'; '.join(card['integrity']['reasons'])})" if card['integrity']['reasons'] else ""),
            f"- **Labels:** {card['labels'].get('model', 0)} model, {card['labels'].get('pattern', 0)} pattern ({_pct(card['labels'].get('model_share_in_tasks'))} model coverage in scored tasks)",

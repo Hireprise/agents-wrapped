@@ -133,7 +133,7 @@ SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "env", "__pycache__", "dis
              "bin", "obj", "library", "temp", "tmp", ".cache", ".turbo", ".pytest_cache", ".mypy_cache", ".tox"}
 MAX_DEPTH, MAX_ENTRIES, MAX_FILE = 3, 6000, 2_000_000
 # scratch and agent-internal folders: sessions there aren't projects
-SKIP_PATHS = ("/appdata/local/temp", "/tmp/", "/scratchpad", "/.claude/", "/.codex/", "/.gemini/")
+SKIP_PATHS = ("/appdata/local/temp", "/tmp/", "/scratchpad", "/.claude/", "/.codex/", "/.gemini/", "/.opencode/")
 REQ_RX = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 QUOTED_RX = re.compile(r"""["']([A-Za-z0-9][A-Za-z0-9._\-\[\]]*)\s*(?:[<>=!~;\[ ]|["'])""")
 TF_RX = re.compile(r"""(?:provider\s+"(\w+)"|source\s*=\s*"[\w.-]+/(\w+)")""")
@@ -345,7 +345,7 @@ def build(sessions: list[dict]) -> dict:
                 lang = language_of(files[0]) if files else None
                 if lang and lang != "other" and lang not in NOT_PROGRAMMING:
                     lines[lang] += ev.get("add") or 0
-            elif ev.get("k") == "tool" and ev.get("name") in SHELL_TOOLS:
+            if ev.get("k") == "tool" and ev.get("name") in SHELL_TOOLS and not ev.get("sub"):
                 tool = tool_of(ev.get("cmd"))
                 if tool:
                     runs[tool] += 1

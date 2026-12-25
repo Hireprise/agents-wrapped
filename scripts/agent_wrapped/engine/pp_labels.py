@@ -5,8 +5,9 @@ import glob
 import os
 import re
 
-from .pp_common import (CHECKS, EDIT_TOOLS, ERROR_RX, PROMPT_VERSION, TURN_TYPES, clip_middle, compact_pastes,
+from .pp_common import (CHECKS, ERROR_RX, PROMPT_VERSION, TURN_TYPES, clip_middle, compact_pastes,
                        looks_like_log_or_code, read_json, scrub, split_pastes, write_json)
+from .pp_edits import is_edit
 
 F = re.I
 APPROVE_RX = re.compile(r"^\s*(y|ya|yes|yep|yeah|ok|okay|k|sure|go|go ahead|go on|proceed|continue|carry on|do it|lgtm|looks good|sounds good|approved?|ship it|perfect|great|nice|cool|fine|agreed|please do|yes please|go for it|confirm(ed)?|alright|works|that works|good)\b[\s.!,]*((please|thanks|thank you|now|then|it|that|this|go ahead|do it|proceed|continue|yes)[\s.!,]*)*$", F)
@@ -14,6 +15,8 @@ SHIP_RX = re.compile(r"^\s*((ok|okay|thanks|thank you|great|cool|nice|perfect|go
 VERIFY_RX = re.compile(r"\b((re-?)?run|execute|try)\b.{0,40}\b(tests?|suite|specs?|pytest|jest|vitest|build|lint\w*|tsc|typecheck|checks?|e2e|the app|locally)\b|\b(take|grab) a screenshot\b|\bscreenshot (it|the)\b|\bin (the|a|my) browser\b|\bcheck (it|the page|the output|that it)\b|\btest (it|this|everything) (out|again|properly|end to end)\b|\btest (it|this|that|the (change|fix|endpoint|api))\b|\b(verify|confirm|prove|make sure|double[- ]check|check (that|if|whether|it|this))\b|\bshow me (the )?(output|result|diff|logs?|tests?)\b|\bdoes it (work|pass|build|compile)\b", F)
 QWORD_RX = re.compile(r"^\s*(why|how|what|when|where|which|who|explain|can you explain|could you explain|walk me through|help me understand|is (it|this|that|there)|does (it|this|that)|are (we|you|they|these)|do (we|you|they)|should (we|i)|what'?s|whats)\b", F)
 ASK_EDIT_RX = re.compile(r"^\s*(can|could|would|will) you (please )?(add|fix|change|update|implement|create|remove|delete|refactor|rename|move|write|make|run|try|use|do|build|set|put|deploy|push|commit)\b", F)
+LOOK_INTO_RX = re.compile(r"^\s*(please )?(investigate|research|look into|find out|figure out|explore|compare|analy[sz]e|summari[sz]e|describe|tell me|walk me through|check (if|whether|why|how))\b", F)
+SENTENCE_Q_RX = re.compile(r"\?(\s|$)")
 CORRECT_RX = re.compile(r"\b(wrong|incorrect|not (right|correct|working|what i (asked|wanted|meant))|doesn'?t (work|compile|build|run|pass|load|show)|didn'?t (work|fix|help|change)|isn'?t (working|right|correct|fixed)|still (fail\w*|broken|not|wrong|the same|happening|there|showing|getting|seeing)|broke|broken|regress\w*|that'?s not|nope|revert|undo|you (missed|forgot|broke|removed|deleted|changed)|same (error|issue|problem)|it (fails|crashes|errors))\b|^\s*no\b[,.!]", F)
 STEER_RX = re.compile(r"\b(instead|rather|actually|don'?t|do not|keep|only|just|also|change|rename|move|use|make (it|sure|the)|switch|remove|drop|add|put|let'?s|lets|split|separate|simplify|focus|skip|ignore|stop)\b", F)
 NEWTASK_RX = re.compile(r"^\s*(now|next|new task|another (thing|task)|unrelated|separately|moving on|switching to|different (topic|task|question)|let'?s (now |move on|work on|switch))\b", F)
@@ -47,6 +50,12 @@ def own_words(text: str) -> str:
     typed = split_pastes(text)[0].replace("[pasted]", " ")
     keep = [ln for ln in typed.splitlines() if ln.strip() and not ERROR_RX.search(ln) and looks_like_log_or_code(ln) == 0]
     return " ".join(keep)
+
+
+def asks(text: str) -> bool:
+    """Whether a prompt asks to understand something, rather than for work to be done."""
+    typed = split_pastes(text)[0]
+    return bool(QWORD_RX.search(typed) or LOOK_INTO_RX.search(typed) or SENTENCE_Q_RX.search(typed)) and not ASK_EDIT_RX.search(typed)
 
 
 def pattern_label(turn: dict, first_in_session: bool) -> dict:
@@ -119,7 +128,7 @@ def pattern_labels(sessions: list[dict]) -> dict:
 
 def select_for_model(sessions: list[dict], max_turns: int) -> list[str]:
     def has_edits(s):
-        return any(ev.get("k") == "tool" and ev.get("name") in EDIT_TOOLS and not ev.get("scratch") for ev in s["events"])
+        return any(is_edit(ev) for ev in s["events"])
     ordered = sorted(sessions, key=lambda s: (not has_edits(s), -(s.get("end") or 0)))
     chosen = []
     for s in ordered:
@@ -141,7 +150,7 @@ def write_batches(sessions: list[dict], ids: list[str], out_dir: str, batch_size
         humans = [ev for ev in s["events"] if ev.get("k") == "human"]
         files: list[str] = []
         for ev in s["events"]:
-            if ev.get("k") == "tool" and ev.get("name") in EDIT_TOOLS and not ev.get("scratch"):
+            if is_edit(ev):
                 for f in ev.get("files") or [ev.get("file")]:
                     b = os.path.basename(f or "")
                     if b and b not in files:

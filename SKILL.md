@@ -1,6 +1,6 @@
 ---
 name: agent-wrapped
-description: Agent Wrapped, a Spotify-Wrapped-style recap of a developer's year with AI coding agents (Claude Code, Codex, Cursor, Gemini CLI, Antigravity CLI), counted from the logs on this machine and put online as an unlisted page of shareable cards. Use it when someone asks for their Agent Wrapped, their AI coding wrapped or year in review, "my year with Claude Code", which type of AI coder they are as cards, or runs /agent-wrapped.
+description: Agent Wrapped, a Spotify-Wrapped-style recap of a developer's year with AI coding agents (Claude Code, Codex, Cursor, OpenCode, Gemini CLI, Antigravity CLI), counted from the logs on this machine and put online as an unlisted page of shareable cards. Use it when someone asks for their Agent Wrapped, their AI coding wrapped or year in review, "my year with Claude Code", which type of AI coder they are as cards, or runs /agent-wrapped.
 ---
 
 # Agent Wrapped
@@ -21,7 +21,7 @@ AW build
 
 This reads every agent's logs it finds, and can take a few minutes on a big history. Add `--agents claude-code,codex` only if the developer named the agents they want, and `--name "<name>"` only if they gave a name for the page. Never take a name from git, the computer or an account: the page asks for one.
 
-If it returns an `error`, no logs were found: say Agent Wrapped looks in `~/.claude`, `~/.codex`, Cursor's `state.vscdb` and `~/.gemini`, and stop. If `problems` is not empty, the build can't be sent: say so, and stop.
+If it returns an `error`, no logs were found: say Agent Wrapped looks in `~/.claude`, `~/.codex`, Cursor's `state.vscdb`, OpenCode's `~/.local/share/opencode` and `~/.gemini`, and stop. If `problems` is not empty, the build can't be sent: say so, and stop.
 
 ## 2. Pick the quotes
 
@@ -50,6 +50,7 @@ Keep it short:
 - Their link: `owner_url`, whole, with everything after the `#`. It is open in their browser already. It starts with a Google sign-in, which saves the cards to them so they aren't lost, then asks what name to show on the cards.
 - That link can edit or delete the page, so it is only for them. To share, they use the Share button on the page.
 - What was sent: the counts, plus the `quotes` in the upload's answer, word for word, or that no prompts were sent. They can read all of it in the `preview` file.
+- Their type, and the second one if there is one, such as "Orchestrator, part Delegator", and the most surprising of the build's `facts`. Facts are counted on this machine and are not on the page or in the upload.
 - Any `notes` from the build, such as which part of the year each agent counts for.
 
 Don't quote other prompts, `report.html` or the label batches in the chat, and don't offer the extras below.
@@ -90,4 +91,4 @@ Each backs up `settings.json` first. Give the backup path.
 
 ## The types
 
-The type is read from how they work, never graded: The Orchestrator, The Architect, The Pair Programmer, The Reviewer, The Investigator, The Delegator, The Vibe Coder and The Shapeshifter (a mix, or too few sessions to tell). Describe the work, not the person, and never present the type or the fluency profile as a verdict on their ability.
+The type is read from how they work, never graded: The Orchestrator, The Architect, The Pair Programmer, The Reviewer, The Investigator, The Delegator and The Vibe Coder. Everyone gets the nearest one, and a second when it is close. With `thin` history or a low `fit`, say it is the nearest match so far. Describe the work, not the person, and never present the type or the fluency profile as a verdict on their ability.

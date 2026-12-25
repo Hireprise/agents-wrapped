@@ -5,11 +5,12 @@ import time
 from datetime import date, datetime, timedelta
 
 from .engine import pp_claude, pp_codex
-from .readers import antigravity, claude_year, codex_year, cursor, gemini
+from .readers import antigravity, claude_year, codex_year, cursor, gemini, opencode
 from .stats import local_day, prompts_of
 
-AGENTS = ["claude-code", "codex", "cursor", "gemini-cli", "antigravity"]
-LABELS = {"claude-code": "Claude Code", "codex": "Codex", "cursor": "Cursor", "gemini-cli": "Gemini CLI", "antigravity": "Antigravity CLI"}
+AGENTS = ["claude-code", "codex", "cursor", "opencode", "gemini-cli", "antigravity"]
+LABELS = {"claude-code": "Claude Code", "codex": "Codex", "cursor": "Cursor", "opencode": "OpenCode", "gemini-cli": "Gemini CLI",
+          "antigravity": "Antigravity CLI"}
 RECENT_DAYS = 30
 COMPLETE_LOG_SHARE = 0.8
 
@@ -96,6 +97,17 @@ def scan(only: list[str] | None = None, now: float | None = None, year: int | No
             "year": {"first_use": None, "prompts": len(times), "sessions": None, "launches": None, "projects": None,
                      "queued_messages": None, "source": "sessions"},
             "note": got.get("skipped"),
+        }
+
+    if want("opencode") and opencode.find_dbs():
+        say("Reading OpenCode history")
+        got = opencode.read_all(w["recent_cutoff"], w["year_start"])
+        times = [t for t in got["year_times"] if t < w["end"]]
+        found["opencode"] = {
+            "sessions": _clip(got["sessions"], w["end"]), "year_times": times, "coverage_start": min(times) if times else None,
+            "year": {"first_use": None, "prompts": len(times), "sessions": got["year_sessions"], "launches": None,
+                     "projects": None, "queued_messages": None, "source": "sessions"},
+            "note": got["skipped"],
         }
 
     if want("gemini-cli") and gemini.roots():

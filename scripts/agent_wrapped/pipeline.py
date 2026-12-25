@@ -8,7 +8,7 @@ from .engine import pp_labels, pp_profile, pp_report, pp_tasks
 from .engine.pp_common import write_json
 from .payload import build, fluency_block, preview, validate
 from .persona import pick_type
-from .stats import prompts_of
+from .stats import prompts_of, runs_a_team
 from .store import out_dir
 
 
@@ -25,7 +25,7 @@ def analyze(scan_result: dict, chosen: list[str], model_labels: dict | None = No
                    "model_share_in_tasks": round(n_model / len(in_tasks), 3) if in_tasks else 0.0}
     card, detail = pp_profile.build(sessions, tasks, label_stats)
     prompts = sum(len(prompts_of(s)) for s in sessions)
-    persona = pick_type(detail, prompts, len(tasks), "sharpened" if model else "patterns")
+    persona = pick_type(detail, prompts, len(tasks), "sharpened" if model else "patterns", runs_a_team(sessions))
     fluency = fluency_block(card) if model else None
     payload = build(scan_result, chosen, labels, card, detail, tasks, persona, display_name, fluency)
     return {"payload": payload, "problems": validate(payload), "card": card, "detail": detail, "tasks": tasks,

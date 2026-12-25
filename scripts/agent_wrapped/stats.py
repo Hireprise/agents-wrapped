@@ -8,7 +8,8 @@ from datetime import date, datetime, timedelta
 
 from .allowlists import (ALLOW, NOT_PROGRAMMING, command_of, language_of, model_slug, opener, own_text, tool_kind,
                          word_count)
-from .engine.pp_common import EDIT_TOOLS, PARALLEL_TOOLS, SHELL_TOOLS, runs
+from .engine.pp_common import PARALLEL_TOOLS, SHELL_TOOLS, runs
+from .engine.pp_edits import is_edit
 
 PROMPT_VIAS = {"prompt", "queued", "command"}
 SURFACES = list(ALLOW["surfaces"])
@@ -31,7 +32,7 @@ def surface(session: dict) -> str:
     tool = session.get("tool")
     if tool == "cursor":
         return "ide"
-    if tool in ("gemini-cli", "antigravity"):
+    if tool in ("gemini-cli", "antigravity", "opencode"):
         return "terminal"
     if "vscode" in e:
         return "vscode"
@@ -85,6 +86,17 @@ def is_shout(text: str) -> bool:
     return len(letters) >= 8 and len(text.split()) >= 2 and sum(c.isupper() for c in letters) / len(letters) >= 0.8
 
 
+def agent_intervals(sessions: list[dict]) -> list[tuple[float, float]]:
+    """When each agent was at work: the stretches of every session with a prompt, and every subagent's run."""
+    out = []
+    for s in sessions:
+        ts = [ev["t"] for ev in s["events"] if ev.get("t") and not ev.get("sub")]
+        if prompts_of(s) and ts:
+            out += runs(ts)
+        out += s.get("subagent_spans") or []
+    return out
+
+
 def max_overlap(intervals: list[tuple[float, float]]) -> int:
     marks = sorted([(a, 1) for a, _ in intervals] + [(b, -1) for _, b in intervals], key=lambda x: (x[0], x[1]))
     cur = best = 0
@@ -94,9 +106,11 @@ def max_overlap(intervals: list[tuple[float, float]]) -> int:
     return best
 
 
-def is_edit(ev: dict) -> bool:
-    return (ev.get("k") == "tool" and ev.get("name") in EDIT_TOOLS and not ev.get("rejected") and not ev.get("err")
-            and not ev.get("scratch"))
+def runs_a_team(sessions: list[dict]) -> bool:
+    """Whether they hand work to subagents often (10 or more) and have had 3 or more agents working at once."""
+    started = sum(1 for s in sessions for ev in s["events"]
+                  if ev.get("k") == "tool" and ev.get("name") in PARALLEL_TOOLS and not ev.get("rejected"))
+    return started >= 10 and max_overlap(agent_intervals(sessions)) >= 3
 
 
 def top(counter: Counter, n: int, key: str, val: str, other: bool = True) -> list[dict]:
@@ -194,8 +208,8 @@ def months(year: int, year_times: list[float], coverage_start: float | None, tod
 def collect(sessions: list[dict], labels: dict) -> dict:
     """Everything counted from the recent window's sessions, across the chosen agents."""
     prompts = [ev for s in sessions for ev in prompts_of(s)]
-    tools = [ev for s in sessions for ev in s["events"] if ev.get("k") == "tool"]
-    edits = [ev for ev in tools if is_edit(ev)]
+    tools = [ev for s in sessions for ev in s["events"] if ev.get("k") == "tool" and not ev.get("sub")]
+    edits = [ev for s in sessions for ev in s["events"] if is_edit(ev)]
 
     models: Counter = Counter()
     tok = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
@@ -233,14 +247,13 @@ def collect(sessions: list[dict], labels: dict) -> dict:
     browser = kinds.get("browser", 0)
     mcp = sum(1 for ev in tools if str(ev.get("name") or "").startswith("mcp__"))
 
-    durations, stretches, intervals = [], [], []
+    durations, stretches = [], []
     for s in sessions:
-        ts = [ev["t"] for ev in s["events"] if ev.get("t")]
+        ts = [ev["t"] for ev in s["events"] if ev.get("t") and not ev.get("sub")]
         if prompts_of(s) and ts:
             durations.append(active_minutes(ts))
             stretches.append(longest_stretch(ts))
-            intervals += runs(ts)
-        intervals += s.get("subagent_spans") or []
+    intervals = agent_intervals(sessions)
 
     texts = [ev.get("text") or "" for ev in prompts if ev.get("via") in ("prompt", "queued")]
     owns = [own_text(t) for t in texts]
@@ -254,7 +267,8 @@ def collect(sessions: list[dict], labels: dict) -> dict:
         "models": top(models, 7, "model", "replies"),
         "tokens": {k: (v if any(tok.values()) else None) for k, v in tok.items()},
         "code": {"lines_added": sum(ev.get("add", 0) for ev in edits), "lines_removed": sum(ev.get("rem", 0) for ev in edits),
-                 "files_touched": len(files), "edits": len(edits),
+                 # one patch or command can change several files, and each is an edit
+                 "files_touched": len(files), "edits": sum(max(1, len(ev.get("files") or [])) for ev in edits),
                  "words_typed": sum(word_count(ev.get("text")) for ev in prompts)},
         "sessions": {"longest_minutes": round(max(stretches)) if stretches else 0,
                      "median_minutes": round(statistics.median(durations)) if durations else 0,
