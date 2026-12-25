@@ -1,8 +1,10 @@
 """Prompts for the quote card: picked on this machine, and only the picked ones are sent.
 
-Candidates are prompts that read funny, frustrated, wholesome or sent in the small hours. Anything that could carry a
-link, an email, a path, code or a secret is dropped before anyone sees a candidate. A pick may cut words from
-a quote but never add any, so a quote on a card is always something they really typed.
+Candidates are short prompts that read funny, frustrated, wholesome or sent in the small hours. People run this on work
+laptops, so a prompt is offered only when every word in it is on a list of ordinary words, in capitals or not: names of
+clients, projects and people aren't on it, unless one is itself such a word. Links, emails, paths, code, amounts and
+numbers of three digits or more, however they are spaced, are dropped too. A pick may cut words from a quote but never add
+any, so a quote on a card is always something they really typed.
 """
 from __future__ import annotations
 
@@ -12,12 +14,13 @@ import re
 from datetime import datetime
 
 from .allowlists import own_text
+from .plain_words import all_plain
 from .stats import is_shout, prompts_of
 from .store import out_dir
 
 KINDS = ("funniest", "frustrated", "wholesome", "late_night")
 MAX_QUOTES = 3
-MAX_CHARS = 140
+MAX_CHARS = 80
 MIN_CHARS = 4
 REDACTION = "…"
 
@@ -25,7 +28,7 @@ _URL_RX = re.compile(r"https?://|www\.|\b[a-z0-9-]+\.(com|io|dev|ai|net|org|app|
 _EMAIL_RX = re.compile(r"@")
 _PATH_RX = re.compile(r"[\\/][\w.-]+[\\/]|[A-Za-z]:\\|~/|\./|\.\./|\w+\.(py|ts|tsx|js|jsx|json|md|yml|yaml|toml|sh|go|rs|java|rb|php|css|html|sql|env|txt)\b", re.I)
 _CODE_RX = re.compile(r"`|[{};<>]|=>|==|\(\)|\w+\(\w*|\w+_\w+|\w+\.\w+\(")
-_SECRET_RX = re.compile(r"[A-Za-z0-9+/=_-]{20,}|\b[0-9a-f]{12,}\b|\d{6,}", re.I)
+_SECRET_RX = re.compile(r"[A-Za-z0-9+/=_-]{20,}|\b[0-9a-f]{12,}\b|\d(\D*\d){2}|\d\s*%|\d[.,:]\d|[$€£¥₹]", re.I)
 _CAPITALISED_RX = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-z]{2,}\b")
 
 _FRUSTRATED = re.compile(r"\b(why|still|again|wtf|seriously|broken|broke|stop|ugh|nope|omg|come on|what the|for real|are you kidding|i said|i told you|not working|doesn'?t work)\b", re.I)
@@ -38,10 +41,11 @@ def clean(text: str | None) -> str | None:
     t = " ".join(own_text(text).split())
     if not (MIN_CHARS <= len(t) <= MAX_CHARS) or len(t.split()) < 2 or t.startswith("/"):
         return None
-    if any(rx.search(t) for rx in (_URL_RX, _EMAIL_RX, _PATH_RX, _CODE_RX, _SECRET_RX)):
+    # The server refuses characters that don't print, such as the joiner inside some emoji.
+    if not t.isprintable() or any(rx.search(t) for rx in (_URL_RX, _EMAIL_RX, _PATH_RX, _CODE_RX, _SECRET_RX)):
         return None
-    # A capitalised word mid-sentence is often a name, a client or a product: such prompts are left out.
-    if _CAPITALISED_RX.search(t) and not is_shout(t):
+    # A capitalised word mid-sentence is often a name, a client or a product, even when it is a plain word too.
+    if (_CAPITALISED_RX.search(t) and not is_shout(t)) or not all_plain(t):
         return None
     return t
 

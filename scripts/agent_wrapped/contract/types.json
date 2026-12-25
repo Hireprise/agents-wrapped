@@ -76,6 +76,23 @@
     "token_whale": { "label": "Token Whale", "rule": "top 5% of the cohort by output tokens; set by the server only" },
     "streak_master": { "label": "Streak Master", "rule": "a streak of 14 or more days in a row" }
   },
+  "habits": {
+    "night_owl": { "label": "Night Owl", "cutoff": 0.4, "rule": "share of prompts from 10 PM to 4 AM", "line": "{n} of prompts sent after 10 PM." },
+    "early_bird": { "label": "Early Bird", "cutoff": 0.25, "rule": "share of prompts from 5 to 9 AM", "line": "{n} of prompts sent between 5 and 9 AM." },
+    "lunch_break": { "label": "Lunch Break", "cutoff": 0.25, "rule": "share of prompts from noon to 2 PM", "line": "{n} of prompts sent over lunch." },
+    "weekend": { "label": "Weekend", "cutoff": 0.25, "rule": "share of prompts on Saturday or Sunday", "line": "{n} of prompts sent on a weekend." },
+    "polite": { "label": "Polite", "cutoff": 0.15, "rule": "prompts with a please, plus prompts with a thank-you, per prompt", "line": "{n} pleases and thank-yous. The agent noticed." },
+    "ruthless": { "label": "No-Nonsense", "cutoff": 1, "rule": "1 for no thank-you in 500 or more prompts, else 0", "line": "{n} prompts. Not one thank-you." },
+    "shouty": { "label": "ALL-CAPS", "cutoff": 0.05, "rule": "share of prompts in capitals", "line": "{n} prompts IN CAPITALS." },
+    "impatient": { "label": "Impatient", "cutoff": 0.4, "rule": "messages queued in Claude Code per Claude Code prompt", "line": "{n} times in the message queue. Couldn't wait for the agent to finish." },
+    "trigger_happy": { "label": "Interrupting", "cutoff": 0.1, "rule": "interrupts per prompt, over the agents that record them", "line": "Stopped the agent mid-work {n} times." },
+    "marathon": { "label": "Marathon", "cutoff": 480, "rule": "longest session, in active minutes", "line": "{n} in one sitting." },
+    "curious": { "label": "Curious", "cutoff": 0.5, "rule": "share of prompts with a question mark; never for an Investigator", "line": "{n} questions asked." },
+    "terse": { "label": "One-Liner", "cutoff": 8, "lower_is_stronger": true, "rule": "average words per prompt", "line": "{n} words per prompt, on average." },
+    "novelist": { "label": "Essay-Writing", "cutoff": 60, "rule": "average words per prompt", "line": "{n} words per prompt, on average." },
+    "fresh_start": { "label": "Start-Over", "cutoff": 1, "rule": "clears per session, over the agents that record them", "line": "Cleared the chat and started over {n} times." },
+    "unbroken": { "label": "No-Days-Off", "cutoff": 30, "rule": "longest run of days in a row", "line": "{n} days in a row." }
+  },
   "themes": {
     "dark": { "bg": "#000000", "fg": "#ffffff", "accent": "#6883f8", "muted": "#aab2bf", "line": "#2e3238" },
     "light": { "bg": "#fafafb", "fg": "#1c1d1f", "accent": "#375cf5", "muted": "#4e5768", "line": "#e4e7ec" },

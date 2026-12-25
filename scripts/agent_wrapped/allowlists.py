@@ -36,7 +36,7 @@ def model_slug(raw: str | None) -> str:
     m = re.sub(r"\[1m\]$", "", m)
     m = re.sub(r"(-v\d+(:\d+)?|@\d+|-\d{8}|-latest)$", "", m)
     slug = None
-    r = re.match(r"^claude-(opus|sonnet|haiku|fable)-(\d{1,2})(?:-(\d{1,2}))?(?=-|$)", m)
+    r = re.match(r"^claude-(opus|sonnet|haiku|fable)-(\d{1,2})(?:[-.](\d{1,2}))?(?=-|$)", m)
     if r:
         slug = f"{r.group(1)}-{r.group(2)}" + (f".{r.group(3)}" if r.group(3) else "")
     # older ids put the version first; Cursor writes claude-4.5-sonnet with a dot
@@ -138,13 +138,13 @@ TOOL_KINDS = [
     (re.compile(r"^(Edit|MultiEdit|apply_patch|replace|edit_file|edit_file_v2|search_replace|str_replace|smart_edit|replace_file_content|multi_replace_file_content)$", re.I), "edit"),
     (re.compile(r"^(Write|write_file|write_to_file|create_file|WriteFile)$", re.I), "write"),
     (re.compile(r"^(Grep|Glob|search_file_content|grep_search|codebase_search|file_search|ripgrep_search|glob_file_search|glob|ToolSearch|find)$", re.I), "search"),
-    (re.compile(r"^(LS|list_dir|list_directory|ls)$", re.I), "list"),
+    (re.compile(r"^(LS|list_dir|list_directory|ls|list)$", re.I), "list"),
     (re.compile(r"^(Agent|Task|spawn_agent|delegate|invoke_agent|Workflow)$", re.I), "agent"),
     (re.compile(r"^(WebFetch|web_fetch|fetch)$", re.I), "web_fetch"),
-    (re.compile(r"^(WebSearch|web_search|google_web_search|search_web)$", re.I), "web_search"),
+    (re.compile(r"^(WebSearch|web_search|google_web_search|search_web|codesearch)$", re.I), "web_search"),
     (re.compile(r"^(TodoWrite|TodoRead|TaskCreate|TaskUpdate|TaskList|update_plan|write_todos|todo_write)$", re.I), "todo"),
-    (re.compile(r"^(ExitPlanMode|EnterPlanMode|exit_plan_mode|enter_plan_mode)$", re.I), "plan"),
-    (re.compile(r"^(AskUserQuestion|ask_user|request_user_input)$", re.I), "ask"),
+    (re.compile(r"^(ExitPlanMode|EnterPlanMode|exit_plan_mode|enter_plan_mode|plan_exit|plan_enter)$", re.I), "plan"),
+    (re.compile(r"^(AskUserQuestion|ask_user|request_user_input|question)$", re.I), "ask"),
     (re.compile(r"^(Skill|activate_skill)$", re.I), "skill"),
     (re.compile(r"^(NotebookEdit|NotebookRead|edit_notebook)$", re.I), "notebook"),
     (re.compile(r"(take_screenshot|browser_|screenshot|read_page|get_page_text|javascript_tool|console_messages)", re.I), "browser"),

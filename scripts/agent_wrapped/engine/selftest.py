@@ -4,11 +4,15 @@ Run with: agent-wrapped selftest
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 
+from .. import habits
+from ..readers import opencode
 from . import pp_claude  # noqa: E402
 from . import pp_labels  # noqa: E402
 from . import pp_profile  # noqa: E402
@@ -143,6 +147,83 @@ def labels_for(sessions):
     return out
 
 
+def title_checks(check):
+    """Titles from made-up counts. A count that an agent doesn't record must not read as a zero."""
+    def person(*agents, primary="orchestrator", prompts=1000, streak=33, questions=350, interrupts=60):
+        each = prompts // len(agents)
+        return {"type": {"primary": primary}, "clock": {"hours": [0] * 9 + [prompts // 10] * 10 + [0] * 5, "weekdays": [prompts // 5] * 5 + [0, 0]},
+                "agents": [{"agent": a, "recent": {"prompts": each, "sessions": 50},
+                            "year": {"prompts": each, "queued_messages": each * 6 // 10 if a == "claude-code" else None}} for a in agents],
+                "code": {"words_typed": prompts * 17}, "streaks": {"longest": streak}, "sessions": {"longest_minutes": 300},
+                "redirects": {"interrupts": interrupts}, "fun": {"please": 3, "thanks": 1, "shouts": 0, "questions": questions, "clears": 20}}
+
+    check("the title is the strongest habit and the type", habits.title(person("claude-code")),
+          {"title": "The Impatient Orchestrator", "title_line": "600 times in the message queue. Couldn't wait for the agent to finish."})
+    check("without a queue count the next habit wins", habits.title(person("codex"))["title"], "The No-Days-Off Orchestrator")
+    check("a streak covers every log", habits.title({**person("codex", streak=12), "activity": {"longest_streak": 45}})["title_line"], "45 days in a row.")
+    check("too little to tell gives the type alone", habits.title(person("claude-code", prompts=40, streak=5)), {"title": "The Orchestrator", "title_line": None})
+    check("stops are compared only with agents that record them", habits.title(person("codex", "cursor", interrupts=90))["title"], "The Interrupting Orchestrator")
+    unknown = habits.measure(person("cursor", interrupts=0))
+    check("a count that isn't recorded is unknown, not zero", [unknown[k][0] for k in ("trigger_happy", "fresh_start", "impatient")], [None] * 3)
+    check("an Investigator is never Curious", habits.title(person("codex", primary="investigator", questions=900, streak=5))["title"], "The Investigator")
+
+
+def opencode_db(path, upgraded):
+    """A made-up OpenCode 2 chat: an edit, a tool the person refused, one they refused with a reason, a stop and a command of
+    their own. In an upgraded database the first prompt and the edit are in version 1's tables too, under the same ids."""
+    start, edit = 1_796_000_000_000, {"filePath": "/shop/cart.py", "oldString": "a", "newString": "b"}
+
+    def tool(name, inp, error=None, **state):
+        return {"type": "tool", "id": name, "name": name, "time": {"created": start},
+                "state": {"status": "error" if error else "completed", "input": inp, **({"error": error} if error else {}), **state}}
+
+    rows = [("user", {"text": "add a total to the cart"}, []),
+            ("assistant", {}, [tool("edit", {**edit, "path": "cart.py"}, metadata={"files": [{"file": "cart.py", "patch": "+b", "additions": 3, "deletions": 1}]})]),
+            ("user", {"text": "now push it"}, []),
+            ("assistant", {"agent": "plan"}, [tool("shell", {"command": "git push"}, {"type": "aborted", "message": "The user declined this tool call"})]),
+            ("idle", {"outcome": "interrupted"}, []),
+            ("user", {"text": "run the tests first"}, []),
+            ("assistant", {}, [tool("patch", {"patchText": ""}, {"type": "permission.rejected", "message": "use the helper"}),
+                               tool("shell", {"command": "rm -r x"}, {"type": "permission.rejected", "message": "Permission denied: shell"})]),
+            ("assistant", {}, []),
+            ("idle", {"outcome": "interrupted"}, []),
+            ("shell", {"command": "npm test", "exit": 0}, [])]
+    with contextlib.closing(sqlite3.connect(path)) as con:
+        con.executescript("CREATE TABLE session_v2 (id, parent_id, directory, permission, time_created, time_updated);"
+                          "CREATE TABLE session_message (id, session_id, type, seq, data); CREATE TABLE session_part (message_id, ordinal, data);")
+        con.execute("INSERT INTO session_v2 VALUES ('chat', NULL, '/shop', NULL, ?, ?)", (start, start + 600_000))
+        for i, (kind, data, parts) in enumerate(rows):
+            con.execute("INSERT INTO session_message VALUES (?, 'chat', ?, ?, ?)", (f"m{i}", kind, i, json.dumps({**data, "time": {"created": start + i * 60_000}})))
+            con.executemany("INSERT INTO session_part VALUES (?, ?, ?)", [(f"m{i}", n, json.dumps(p)) for n, p in enumerate(parts)])
+        if upgraded:
+            con.executescript("CREATE TABLE session (id, parent_id, directory, permission, time_created, time_updated);"
+                              "CREATE TABLE message (id, session_id, time_created, data); CREATE TABLE part (id, message_id, data);")
+            con.execute("INSERT INTO session SELECT * FROM session_v2")
+            old = [("user", {"type": "text", "text": rows[0][1]["text"]}),
+                   ("assistant", {"type": "tool", "tool": "edit", "state": {"status": "completed", "input": edit, "metadata": {"filediff": {"additions": 3, "deletions": 1}}}})]
+            for i, (role, part) in enumerate(old):
+                t = start + i * 60_000
+                con.execute("INSERT INTO message VALUES (?, 'chat', ?, ?)", (f"m{i}", t, json.dumps({"role": role, "time": {"created": t}})))
+                con.execute("INSERT INTO part VALUES (?, ?, ?)", (f"p{i}", f"m{i}", json.dumps(part)))
+        con.commit()
+    return path
+
+
+def opencode_checks(check, folder):
+    def counts(*paths):
+        got = opencode.read_all(None, None, list(paths))
+        evs = [ev for s in got["sessions"] for ev in s["events"]]
+        return {"chats": len(got["sessions"]), "year": len(got["year_times"]), "typed": [ev["mode"] or ev["via"] for ev in evs if ev["k"] == "human"],
+                "refused": sum(bool(ev.get("rejected")) for ev in evs), "stops": sum(ev["k"] == "interrupt" for ev in evs),
+                "own": [ev["cls"] for ev in evs if ev["k"] == "human_cmd"], "lines": (sum(ev.get("add", 0) for ev in evs), sum(ev.get("rem", 0) for ev in evs))}
+
+    want = {"chats": 1, "year": 3, "typed": ["prompt", "plan", "prompt", "reject_reason"], "refused": 2, "stops": 1, "own": ["test"], "lines": (3, 1)}
+    new, old, other = (os.path.join(folder, n) for n in ("opencode.db", "upgraded.db", "opencode-next.db"))
+    check("OpenCode 2, new install", counts(opencode_db(new, False)), want)
+    check("OpenCode 2, upgraded: nothing counts twice", counts(opencode_db(old, True)), want)
+    check("OpenCode 2, with the next channel's copy: nothing counts twice", counts(new, opencode_db(other, False)), want)
+
+
 def run() -> dict:
     results, failed = [], 0
 
@@ -200,6 +281,8 @@ def run() -> dict:
               ("points_to_material" in pl["checks"], "names_target" in pl["checks"]), (True, False))
         check("a short correction is a steer", pp_labels.pattern_label({"text": "round after adding tax, not before"}, False)["type"], "steer")
         check("thanks is other", pp_labels.pattern_label({"text": "thanks!"}, False)["type"], "other")
+        title_checks(check)
+        opencode_checks(check, tmp)
         pat = pp_labels.pattern_labels([sa, sb])
         typed = [pat[ev["id"]]["type"] for ev in ha]
         results.append(f"INFO pattern labels for Task A turns: {typed}")

@@ -24,10 +24,10 @@ import os
 import sys
 import webbrowser
 
-from . import __version__, api, history, pipeline, quotes, scan, store
+from . import __version__, api, facts, habits, history, pipeline, quotes, scan, store
 from .engine import pp_labels
 from .engine.pp_common import read_json, write_json
-from .payload import coverage_note, preview, validate
+from .payload import coverage_note, from_older_build, history_notes, preview, validate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # references/ sits beside scripts/ in the skill folder, and inside the package when installed with pip
@@ -64,7 +64,7 @@ def do_build(agents: list[str] | None, name: str | None, sharpened: bool, quiet:
     found = found or scan.scan(agents, progress=None if quiet else lambda m: print(f"  {m}...", flush=True))
     chosen = [a for a in scan.AGENTS if a in found["agents"] and (not agents or a in agents)]
     if not chosen:
-        return {"error": "No logs found for " + (", ".join(agents) if agents else "Claude Code, Codex, Cursor, Gemini CLI or Antigravity CLI") + " on this machine."}
+        return {"error": "No logs found for " + (", ".join(agents) if agents else "Claude Code, Codex, Cursor, OpenCode, Gemini CLI or Antigravity CLI") + " on this machine."}
     labels, problems = model_labels(sharpened)
     res = pipeline.analyze(found, chosen, labels, name)
     if res.get("error"):
@@ -74,11 +74,12 @@ def do_build(agents: list[str] | None, name: str | None, sharpened: bool, quiet:
     p = res["payload"]
     ideas = quotes.candidates(res["sessions"])
     quotes.save_candidates(ideas)
-    return {"agents": chosen, "type": p["type"]["primary"], "secondary": p["type"]["secondary"], "badges": p["badges"],
-            "basis": p["type"]["basis"], "label_problems": problems[:10], "problems": res["problems"],
+    return {"agents": chosen, **habits.title(p), "type": p["type"]["primary"], "secondary": p["type"]["secondary"], "badges": p["badges"],
+            "fit": p["type"]["fit"], "thin": res["persona"]["thin"], "basis": p["type"]["basis"], "label_problems": problems[:10], "problems": res["problems"],
             "bytes": len(json.dumps(p, ensure_ascii=False).encode()), "payload": paths["payload"], "preview": paths["preview"],
             "report": paths["report"], "quotes": [q["text"] for q in p["quotes"]], "quote_candidates": ideas,
-            "notes": [n for n in [*(found["agents"][a].get("note") for a in chosen), coverage_note(p)] if n]}
+            "facts": facts.find(res["sessions"], [t for a in chosen for t in found["agents"][a]["year_times"]]),
+            "notes": [n for n in [*(found["agents"][a].get("note") for a in chosen), coverage_note(p), *history_notes(p)] if n]}
 
 
 def last_agents() -> list[str] | None:
@@ -129,6 +130,8 @@ def do_upload(open_it: bool) -> dict:
     if not os.path.isfile(path):
         return {"error": "Nothing to upload yet. Run build first."}
     payload = read_json(path)
+    if from_older_build(payload):
+        return {"error": "This build was made by an older Agent Wrapped, so it wasn't sent. Run build again, then upload."}
     problems = validate(payload)
     if problems:
         return {"error": "payload.json doesn't match the contract, so it wasn't sent.", "problems": problems}
@@ -156,7 +159,9 @@ def do_upload(open_it: bool) -> dict:
     store.save_claim(entry)
     if open_it and entry.get("owner_url"):
         webbrowser.open(entry["owner_url"])
-    return {"action": action, "url": entry["url"], "owner_url": entry["owner_url"], "version": entry.get("version"),
+    # the title on the page, once the server gives one
+    title = {"title": got["title"]} if isinstance(got.get("title"), str) else {}
+    return {"action": action, "url": entry["url"], "owner_url": entry["owner_url"], "version": entry.get("version"), **title,
             "quotes": [q["text"] for q in payload["quotes"]], "preview": os.path.join(store.out_dir(), "preview.txt"),
             "claim_saved": os.path.join(store.home(), "claim.json")}
 
@@ -202,12 +207,12 @@ def do_sharpen_status() -> dict:
 def run_all() -> int:
     print(f"Agent Wrapped {__version__}: your year with AI coding agents, as cards you can share.")
     found = scan.scan(progress=lambda m: print(f"  {m}...", flush=True))
-    rows = [r for r in scan.summary(found) if r["sessions"]]
-    if not rows:
-        print("No Claude Code, Codex, Cursor, Gemini CLI or Antigravity CLI sessions from the last 30 days were found on this machine.")
+    rows = [r for r in scan.summary(found) if r["sessions"] or r["year_prompts"]]
+    if not any(r["sessions"] for r in rows):
+        print("No Claude Code, Codex, Cursor, OpenCode, Gemini CLI or Antigravity CLI sessions from the last 30 days were found on this machine.")
         return 1
     for r in rows:
-        print(f"  {r['label']}: {r['sessions']:,} sessions and {r['prompts']:,} prompts in the last 30 days")
+        print(f"  {r['label']}: {r['sessions']:,} sessions and {r['prompts']:,} prompts in the last 30 days, {r['year_prompts']:,} prompts this year")
     print("Counting...", flush=True)
     res = do_build([r["agent"] for r in rows], None, False, found=found)
     if res.get("error"):
@@ -220,7 +225,9 @@ def run_all() -> int:
     if up.get("error"):
         print(f"Upload failed: {up['error']}")
         return 1
-    print(f"\nOpen this and sign in to save your cards (only for you; it can edit or delete the page): {up['owner_url']}")
+    title = up.get("title") or res["title"]
+    print(f"\n{title}" + (f": {res['title_line']}" if res["title_line"] and title == res["title"] else ""))
+    print(f"Open this and sign in to save your cards (only for you; it can edit or delete the page): {up['owner_url']}")
     print(f"The link to share: {up['url']}")
     print(f"What was sent, in plain words: {up['preview']}")
     print(f"Your full local report (stays here): {res['report']}")

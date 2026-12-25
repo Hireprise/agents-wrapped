@@ -8,7 +8,7 @@ from .engine import pp_labels, pp_profile, pp_report, pp_tasks
 from .engine.pp_common import write_json
 from .payload import build, fluency_block, preview, validate
 from .persona import pick_type
-from .stats import prompts_of
+from .stats import prompts_of, runs_a_team
 from .store import out_dir
 
 
@@ -17,7 +17,8 @@ def analyze(scan_result: dict, chosen: list[str], model_labels: dict | None = No
     if not sessions:
         return {"error": "No sessions with typed prompts in the last 30 days for the agents chosen."}
     model = model_labels or {}
-    labels = {**pp_labels.pattern_labels(sessions), **model}
+    older = [s for a in chosen if a in scan_result["agents"] for s in scan_result["agents"][a]["whole"]]
+    labels = {**pp_labels.pattern_labels(older), **pp_labels.pattern_labels(sessions), **model}
     tasks = [pp_tasks.analyse(t, labels) for s in sessions for t in pp_tasks.segment(s, labels)]
     in_tasks = [ev["id"] for s in sessions for ev in s["events"] if ev.get("k") == "human"]
     n_model = sum(1 for i in in_tasks if i in model)
@@ -25,7 +26,7 @@ def analyze(scan_result: dict, chosen: list[str], model_labels: dict | None = No
                    "model_share_in_tasks": round(n_model / len(in_tasks), 3) if in_tasks else 0.0}
     card, detail = pp_profile.build(sessions, tasks, label_stats)
     prompts = sum(len(prompts_of(s)) for s in sessions)
-    persona = pick_type(detail, prompts, len(tasks), "sharpened" if model else "patterns")
+    persona = pick_type(detail, prompts, len(tasks), "sharpened" if model else "patterns", runs_a_team(sessions))
     fluency = fluency_block(card) if model else None
     payload = build(scan_result, chosen, labels, card, detail, tasks, persona, display_name, fluency)
     return {"payload": payload, "problems": validate(payload), "card": card, "detail": detail, "tasks": tasks,
