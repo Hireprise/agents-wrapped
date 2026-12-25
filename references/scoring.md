@@ -12,7 +12,7 @@ Claude Code (`~/.claude/projects/**/*.jsonl`, checked against version 2.1 logs):
 |---|---|
 | Typed prompt | `type:"user"` with `origin.kind:"human"`; without `origin`, `turnOrigin:"human"`; in older logs `promptSource:"typed"`; with none of these, a non-meta user text entry. Dropped: `task-notification`/`peer`/`coordinator` origins, `isMeta`, `isSidechain`, compact summaries, tool results, `<system-reminder>` and other injected blocks. The VS Code extension writes `promptSource:"sdk"` for typed prompts, so never filter on `"typed"` alone. |
 | Scripts | sessions whose `entrypoint` starts with `sdk` (SDK, `claude -p`) are dropped |
-| Message sent mid-run | `attachment.type:"queued_command"` with `origin.kind:"human"` |
+| Message sent mid-run | `attachment.type:"queued_command"` with `origin.kind:"human"`. One that waited until the agent was done is a typed prompt with `promptSource:"queued"`; both count as sent while it was working. `promptQueueUseCount` in `~/.claude.json` is no use for that: most of it is the agent's own task notices |
 | Rejection | tool result "The user doesn't want to proceed with this tool use", with `toolDenialKind:"user-rejected"` or `permissionDecision.source:"user_reject"`; the text after "the user said:" becomes a `reject_reason` turn. Only at the start of an error result: a file the agent reads can quote the same sentence |
 | Answer | `AskUserQuestion` tool result `"question"="answer"` pairs become an `answer` turn with only the answer; the question is the agent's |
 | Who decided a tool call | `permissionDecision.source`: `user_*` = a person, anything else = settings |

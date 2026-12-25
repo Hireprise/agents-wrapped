@@ -12,7 +12,7 @@ from collections import Counter
 
 from .pp_claude import ABSOLUTELY_RIGHT_RX, instruction_file, standing_check_files
 from .pp_common import (INSTRUCTION_FILE_RX, MALFORMED, classify_command, clip, count, is_internal, is_sensitive,
-                        parse_ts, patch_counts, weakens, weakens_command)
+                        parse_ts, patch_counts, weakens, pushes, weakens_command)
 from .pp_edits import find_patch, note_shell_writes, without_patches
 
 INJECTED = ("<user_instructions>", "<environment_context>", "# AGENTS.md instructions", "<turn_aborted>")
@@ -376,6 +376,8 @@ def read_session(path: str, cutoff: float | None = None, end: float | None = Non
                     ev["cmd"] = clip(cmd, 300)
                     ev["cls"] = classify_command(cmd, cwd)
                     ev["sandbox"] = sandboxed
+                    if pushes(cmd):
+                        ev["push"] = True
                     if weakens_command(cmd, ev["cls"]):
                         ev["weaken"] = True
                     note_shell_writes(ev, cmd, cwd)

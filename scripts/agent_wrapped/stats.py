@@ -1,22 +1,25 @@
 """Count the facts on the cards from the readers' events. Every number here is counted, never written by a model."""
 from __future__ import annotations
 
+import os
 import re
 import statistics
 from collections import Counter
 from datetime import date, datetime, timedelta
 
 from .allowlists import (ALLOW, NOT_PROGRAMMING, command_of, language_of, model_slug, opener, own_text, tool_kind,
-                         word_count)
+                         word_count, words_in)
 from .engine.pp_common import PARALLEL_TOOLS, SHELL_TOOLS, runs
 from .engine.pp_edits import is_edit
+from .manners import PLEASE_RX, THANKS_RX
 
 PROMPT_VIAS = {"prompt", "queued", "command"}
 SURFACES = list(ALLOW["surfaces"])
-PLEASE_RX = re.compile(r"\b(please|pls|plz)\b", re.I)
-THANKS_RX = re.compile(r"\b(thanks|thank you|thank u|thx|ty|cheers)\b", re.I)
 IT_WORKS_RX = re.compile(r"(?<!n't )(?<!not )\b(it|that|this|everything|now it)\s+(works|worked|is working)\b|\bworks now\b|\bit'?s working\b", re.I)
+ONE_MORE_RX = re.compile(r"\W*(?:and )?(?:also|one more|one last|another thing|last thing)\b", re.I)
 ACTIVE_GAP_S = 30 * 60
+# A chat left for this long, and over midnight, is one that was picked up again on another day.
+RESUMED_GAP_S = 4 * 3600
 
 
 def local_day(t: float) -> date:
@@ -25,6 +28,26 @@ def local_day(t: float) -> date:
 
 def prompts_of(session: dict) -> list[dict]:
     return [ev for ev in session["events"] if ev.get("k") == "human" and ev.get("via") in PROMPT_VIAS]
+
+
+def project_of(cwd: str) -> str:
+    """The project a chat's folder belongs to: the git repository around it, so its worktrees and the folders in it are one
+    project. The folder itself when there is none, or when it is gone or on another machine. It is only compared here."""
+    folder = re.sub(r"/\.claude/worktrees/.*", "", str(cwd).replace("\\", "/")).rstrip("/")
+    home, d = os.path.expanduser("~").replace("\\", "/").rstrip("/").lower(), folder
+    try:
+        while "/" in d and not d.startswith("//") and (d == folder or d.lower() != home):  # a home folder kept in git is no project
+            git = d + "/.git"
+            if os.path.isdir(git):
+                return d.lower()
+            if os.path.isfile(git):
+                with open(git, encoding="utf-8", errors="replace") as fh:
+                    of = re.match(r"gitdir: *(.+)/\.git/worktrees/", fh.read(2000).replace("\\", "/"))
+                return (of.group(1) if of else d).lower()
+            d = d.rsplit("/", 1)[0]
+    except (OSError, ValueError):
+        pass
+    return folder.lower()
 
 
 def surface(session: dict) -> str:
@@ -91,8 +114,42 @@ def marks(text: str | None) -> tuple[list[str], str | None, int]:
     and how many words it has."""
     own = own_text(text)
     found = [("please", PLEASE_RX.search(own)), ("thanks", THANKS_RX.search(own)), ("it_works", IT_WORKS_RX.search(own)),
-             ("questions", "?" in own), ("shouts", is_shout(own))]
-    return [name for name, hit in found if hit], opener(text), len(own.split())
+             ("questions", any(mark in own for mark in "?\uff1f\u061f")), ("shouts", is_shout(own))]
+    return [name for name, hit in found if hit], opener(text), words_in(own)
+
+
+def no_capitals(text: str) -> bool:
+    """Eight or more letters that have a capital, and not one that is: a script without capitals is not lowercase. Georgian
+    has them in Unicode but not in writing."""
+    letters = [c for c in text if c.lower() != c.upper() and not "\u10d0" <= c <= "\u10ff"]
+    return len(letters) >= 8 and not any(c.isupper() for c in letters)
+
+
+def picked_up_again(session: dict) -> bool:
+    """Whether they came back to this chat on another day. An evening that runs past midnight is still one sitting."""
+    times = sorted(ev["t"] for ev in prompts_of(session) if ev.get("t"))
+    return any(b - a >= RESUMED_GAP_S and local_day(a) != local_day(b) for a, b in zip(times, times[1:]))
+
+
+def quirks(sessions: list[dict]) -> dict | None:
+    """How they prompt, for the habit in the title. None if the logs hold something these counts can't read: a page can do
+    without them, and must not fail on them."""
+    try:
+        asked = sorted(((ev["t"], n, ev) for n, s in enumerate(sessions) for ev in prompts_of(s) if ev.get("t")), key=lambda x: x[:2])
+        own = [own_text(ev.get("text")) for _, _, ev in asked if ev.get("via") in ("prompt", "queued")]
+        # a message that waited, or slipped in mid-task, answers nothing the agent had just said
+        waited = sum(1 for _, _, ev in asked if ev["via"] == "queued" or ev.get("waited"))
+        replies = [ev["since_agent"] for _, _, ev in asked if ev["via"] == "prompt" and not ev.get("waited") and (ev.get("since_agent") or 0) > 0]
+        half = statistics.median(replies) if replies else None
+        pushed = [datetime.fromtimestamp(ev["t"]).hour for s in sessions for ev in s["events"] if ev.get("k") == "tool" and not ev.get("sub") and ev.get("t")
+                  and not ev.get("err") and not ev.get("rejected") and ev.get("push")]
+        return {"waiting": waited, "lowercase": sum(map(no_capitals, own)), "trailing_dots": sum(1 for t in own if t.endswith(("..", "\u2026", "\u3002\u3002"))),
+                "chat_switches": sum(1 for a, b in zip(asked, asked[1:]) if a[1] != b[1]), "resumed_chats": sum(map(picked_up_again, sessions)),
+                "one_more": sum(1 for t in own if ONE_MORE_RX.match(t)), "replies": len(replies),
+                "reply_seconds": round(half) if half is not None and half <= ACTIVE_GAP_S else None,
+                "pushes": len(pushed), "late_pushes": sum(1 for h in pushed if h in NIGHT_HOURS)}
+    except (ArithmeticError, AttributeError, LookupError, OSError, TypeError, ValueError):
+        return None
 
 
 def agent_intervals(sessions: list[dict]) -> list[tuple[float, float]]:
@@ -364,7 +421,7 @@ def collect(sessions: list[dict], labels: dict) -> dict:
                 "clears": sum(1 for s in sessions for ev in s["events"] if ev.get("k") == "clear"),
                 "plan_mode": sum(1 for ev in tools if ev.get("name") == "ExitPlanMode"),
                 "compactions": sum(1 for s in sessions for ev in s["events"] if ev.get("k") == "compact"),
-                "projects": len({(s.get("cwd") or "").replace("\\", "/").lower().rstrip("/") for s in sessions if s.get("cwd") and prompts_of(s)}),
+                "projects": len({project_of(d) for d in {s["cwd"] for s in sessions if s.get("cwd") and prompts_of(s)}}),
                 "it_works": said["it_works"], "questions": said["questions"],
                 "absolutely_right": sum(s.get("absolutely_right") or 0 for s in sessions),
                 "shouts": said["shouts"]},

@@ -280,6 +280,17 @@ def classify_command(cmd: str, cwd: str | None = None) -> str | None:
     return "other"
 
 
+PUSH_RX = re.compile(r"\s*(?:[({]\s*|\w+=\S*\s+|(?:then|do|else|sudo|time|&)\s+)*git(?:\.exe)?\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?){0,4}push\b")
+
+
+def pushes(cmd: str) -> bool:
+    """Whether a command runs git push, rather than mention it. Ask with the whole command: a commit message before the push
+    can be long."""
+    if "push" not in cmd:
+        return False
+    return any(PUSH_RX.match(seg) for seg in command_segments(QUOTED_RX.sub('""', command_head(cmd))))
+
+
 def weakens_command(cmd: str, cls: str | None) -> bool:
     """--no-verify, or `|| true` / `|| exit 0` hiding the failure of a test, check or build (not of a grep)."""
     cmd = command_head(cmd)

@@ -12,7 +12,7 @@ import re
 import zlib
 
 from ..engine.pp_common import (INSTRUCTION_FILE_RX, MALFORMED, classify_command, clip, is_internal, is_scratch,
-                                is_sensitive, parse_ts, weakens_command)
+                                is_sensitive, parse_ts, pushes, weakens_command)
 from ..engine.pp_edits import note_shell_writes
 
 REQUEST_RX = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
@@ -93,6 +93,8 @@ def read_session(path: str, cid: str, cutoff: float | None) -> dict | None:
                 if cwd and not s["cwd"]:
                     s["cwd"] = cwd
                 ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, cwd)})
+                if pushes(cmd):
+                    ev["push"] = True
                 if weakens_command(cmd, ev["cls"]):
                     ev["weaken"] = True
                 note_shell_writes(ev, cmd, cwd or s["cwd"])

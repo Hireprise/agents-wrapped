@@ -14,7 +14,7 @@ from .store import out_dir
 
 def analyze(scan_result: dict, chosen: list[str], model_labels: dict | None = None, display_name: str | None = None) -> dict:
     sessions = [s for a in chosen if a in scan_result["agents"] for s in scan_result["agents"][a]["sessions"]]
-    if not sessions:
+    if not any(prompts_of(s) for s in sessions):
         return {"error": "No sessions with typed prompts in the last 30 days for the agents chosen."}
     model = model_labels or {}
     older = [s for a in chosen if a in scan_result["agents"] for s in scan_result["agents"][a]["whole"]]

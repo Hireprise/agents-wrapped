@@ -177,5 +177,19 @@ def opener(text: str | None) -> str | None:
     return w if w in OPENERS else None
 
 
+# Japanese and Chinese, then Thai, Lao, Burmese and Khmer: they put no spaces between words, and a word takes about this
+# many characters.
+UNSPACED = ((re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]"), 2), (re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]"), 5))
+
+
+def words_in(text: str) -> int:
+    """How many words: those between spaces, and an estimate from the characters of a script that has no spaces."""
+    words, rest = 0, text
+    for rx, length in UNSPACED:
+        rest, n = rx.subn(" ", rest)
+        words += -(-n // length)
+    return words + sum(1 for w in rest.split() if any(c.isalnum() for c in w)) if words else len(text.split())
+
+
 def word_count(text: str | None) -> int:
-    return len(own_text(text).split())
+    return words_in(own_text(text))

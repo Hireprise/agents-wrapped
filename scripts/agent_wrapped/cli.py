@@ -27,7 +27,7 @@ import webbrowser
 from . import __version__, api, facts, habits, history, pipeline, quotes, scan, store
 from .engine import pp_labels
 from .engine.pp_common import read_json, write_json
-from .payload import coverage_note, from_older_build, history_notes, preview, validate
+from .payload import coverage_note, from_older_build, history_notes, preview, quirks_note, validate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # references/ sits beside scripts/ in the skill folder, and inside the package when installed with pip
@@ -79,7 +79,7 @@ def do_build(agents: list[str] | None, name: str | None, sharpened: bool, quiet:
             "bytes": len(json.dumps(p, ensure_ascii=False).encode()), "payload": paths["payload"], "preview": paths["preview"],
             "report": paths["report"], "quotes": [q["text"] for q in p["quotes"]], "quote_candidates": ideas,
             "facts": facts.find(res["sessions"], [t for a in chosen for t in found["agents"][a]["year_times"]]),
-            "notes": [n for n in [*(found["agents"][a].get("note") for a in chosen), coverage_note(p), *history_notes(p)] if n]}
+            "notes": [n for n in [*(found["agents"][a].get("note") for a in chosen), coverage_note(p), *history_notes(p), quirks_note(p)] if n]}
 
 
 def last_agents() -> list[str] | None:
