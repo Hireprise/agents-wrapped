@@ -3,6 +3,11 @@
 Checked against real databases from versions 1.4.9 and 1.19.6, which keep messages and their parts the same way. The
 database is copied with its WAL before it is opened, so a running OpenCode is never touched. A slash command is saved as
 the text it stands for, with nothing to tell it apart, so it counts as a prompt.
+
+Version 2 keeps chats in tables of its own. An upgrade copies the old chats there once, under the same message ids, and
+leaves the old tables as they were; a new install only has the new ones. So the old tables are read as before, and the new
+ones add the messages the old ones don't have. This part follows the 2.0 to 2.6.7 source and wasn't checked against a real
+database. Version 2 doesn't mark the chats of `opencode run`, so their prompts count as typed, and 2.0 doesn't mark stops.
 """
 from __future__ import annotations
 
@@ -25,18 +30,23 @@ REJECTED = "The user rejected permission to use this specific tool call"
 FEEDBACK = "with the following feedback:"
 OWN_COMMAND = "The following tool was executed by the user"  # a command the person ran themselves with !
 OWN_TOOLS_WITH_UNDERSCORE = {"apply_patch", "plan_enter", "plan_exit"}
+V2_RENAMED = {"subagent": "task", "patch": "apply_patch"}
+V2_DECLINED, V2_DISMISSED = "The user declined this tool call", "The user dismissed this question"
+# a refusal by a rule or by `opencode run`, which is saved the same way as one the person gave a reason for
+V2_NOT_THE_PERSON_RX = re.compile(r"^(Permission denied: |Permission .+ needs approval, and nobody|This non-interactive run )")
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
 NUMBERED_LINE_RX = re.compile(r"^\d+(?:: ?|\| ?)(.*)$")
 
 
 def find_dbs() -> list[str]:
-    """OpenCode's databases: one for the usual releases, and one more for each other release channel in use."""
+    """OpenCode's databases: one for the usual releases, and one more for each other release channel in use. The usual one is
+    first, since version 2 copies the chats of the "next" channel into it and leaves that channel's file in place."""
     base = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "opencode")
     named = os.environ.get("OPENCODE_DB")
     if named:
         paths = [named if os.path.isabs(named) else os.path.join(base, named)]
     else:
-        paths = sorted(glob.glob(os.path.join(glob.escape(base), "opencode*.db")))
+        paths = sorted(glob.glob(os.path.join(glob.escape(base), "opencode*.db")), key=lambda p: (os.path.basename(p) != "opencode.db", p))
     return [p for p in paths if os.path.isfile(p)]
 
 
@@ -68,6 +78,10 @@ def _dict(d: dict, key: str) -> dict:
     return v if isinstance(v, dict) else {}
 
 
+def _dicts(v) -> list[dict]:
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
 def _is_script(row: dict) -> bool:
     """`opencode run` can't answer questions or leave plan mode, and it saves those rules with the session."""
     try:
@@ -80,6 +94,74 @@ def _is_script(row: dict) -> bool:
 
 def _created(d: dict) -> float | None:
     return parse_ts(_dict(d, "time").get("created"))
+
+
+def _message_from_v2(kind: str, d: dict) -> dict | None:
+    """A version 2 message in version 1's form, or None for one that is neither the person's nor the agent's. A command run
+    with !, a compaction and a stop have no message of their own in version 1, so each gets a role here."""
+    if kind == "user" and not _dict(d, "metadata").get("sessionOrigin"):  # that one was sent by the agent of another chat
+        return {**d, "role": "user"}
+    if kind == "assistant":
+        return {**d, "role": "assistant", "modelID": _dict(d, "model").get("id")}
+    if kind == "shell" or (kind == "compaction" and d.get("status") != "failed"):
+        return {**d, "role": kind}
+    return {**d, "role": "stop"} if kind == "idle" and d.get("outcome") == "interrupted" else None
+
+
+def _part_from_v2(p: dict, cwd: str) -> dict:
+    """A version 2 tool call in version 1's form. Text has the same form in both."""
+    if p.get("type") != "tool":
+        return p
+    state, when, name = _dict(p, "state"), _dict(p, "time"), str(p.get("name") or "")
+    inp, meta, failure = dict(_dict(state, "input")), dict(_dict(state, "metadata")), _dict(state, "error")
+    if inp.get("path"):
+        inp["filePath"] = os.path.join(cwd, str(inp["path"]))
+    changed = [{**f, "filePath": os.path.join(cwd, str(f["file"]))} for f in _dicts(meta.get("files")) if f.get("file")]
+    if changed:
+        meta.update(files=changed, filediff=changed[0])
+    if name == "skill":
+        inp, meta = {"name": meta.get("name") or inp.get("id"), **inp}, {"dir": meta.get("directory"), **meta}
+    error = str(failure.get("message") or "")
+    if error == V2_DECLINED:
+        error = REJECTED
+    elif failure.get("type") == "permission.rejected" and not V2_NOT_THE_PERSON_RX.match(error):
+        error = f"{REJECTED} {FEEDBACK} {error}"
+    output = "\n".join(str(c.get("text") or "") for c in _dicts(state.get("content")))
+    return {"type": "tool", "tool": V2_RENAMED.get(name, name), "state": {
+        "status": state.get("status"), "input": inp, "metadata": meta, "error": error, "output": output,
+        "time": {"start": when.get("ran") or when.get("created"), "end": when.get("completed")}}}
+
+
+def _messages(con, tables: set[str], sid: str) -> list[dict]:
+    """A chat's messages, oldest first, with version 2's in version 1's form."""
+    out, agent = [], None
+    if "message" in tables:
+        out = [{"id": m["id"], "data": _json(m["data"]), "v2": False} for m in
+               con.execute("SELECT id, data FROM message WHERE session_id = ? ORDER BY time_created, id", (sid,))]
+    # before version 2, session_message only repeats a chat that has messages in the old table
+    if "session_message" in tables and ("session_v2" in tables or not out):
+        old = {m["id"] for m in out}
+        for m in con.execute("SELECT id, type, data FROM session_message WHERE session_id = ? ORDER BY seq", (sid,)):
+            d = None if m["id"] in old else _message_from_v2(m["type"], _json(m["data"]))
+            if d:
+                out.append({"id": m["id"], "data": d, "v2": True})
+    for m in reversed(out):  # version 2 saves the agent a prompt was for, such as plan, only with the reply
+        if m["data"].get("role") == "assistant":
+            agent = m["data"].get("agent")
+        elif m["v2"]:
+            m["data"]["agent"] = agent
+    return out
+
+
+def _parts(con, tables: set[str], m: dict, cwd: str) -> list[dict]:
+    d = m["data"]
+    if not m["v2"]:
+        return [_json(p["data"]) for p in con.execute("SELECT data FROM part WHERE message_id = ? ORDER BY id", (m["id"],))]
+    if d["role"] == "user":
+        return [{"type": "text", "text": d.get("text")}, *({**f, "type": "file"} for f in _dicts(d.get("files")))]
+    # up to 2.2 the agent's parts were saved in the message itself
+    apart = con.execute("SELECT data FROM session_part WHERE message_id = ? ORDER BY ordinal", (m["id"],)) if "session_part" in tables else ()
+    return [_part_from_v2(p, cwd) for p in [*(_json(p["data"]) for p in apart), *_dicts(d.get("content"))]]
 
 
 def _typed(parts: list[dict]) -> str:
@@ -174,7 +256,7 @@ def _session(row: dict, messages: list[dict], parts: dict[str, list[dict]], db_p
          "decisions_logged": False}
     tag = f"{sid[-8:]}{zlib.crc32((db_path + sid).encode()) & 0xffff:04x}"
     models, tok, known = {}, dict.fromkeys(TOKEN_KEYS, 0), {}
-    last_agent, last_agent_t, own_commands = "", None, set()
+    last_agent, last_agent_t, own_commands, refused = "", None, set(), False
 
     def human(t, text, via, i, **extra):
         s["events"].append({"k": "human", "t": t, "id": f"{tag}-{i:05d}-{len(s['events'])}", "via": via, "text": text, "sel": False,
@@ -204,8 +286,19 @@ def _session(row: dict, messages: list[dict], parts: dict[str, list[dict]], db_p
                 human(t, text, "command" if command else "prompt", i, img=images, att_file=len(files) > images,
                       cmd=f"/{command['command']}" if command else None, mode="plan" if planning else None, plan_mode=planning)
             continue
+        if d.get("role") == "shell":
+            cmd = str(d.get("command") or "")
+            s["events"].append({"k": "human_cmd", "t": t, "cmd": clip(cmd, 300), "cls": classify_command(cmd, cwd),
+                                "err": d.get("exit") not in (0, None)})
+        elif d.get("role") == "compaction":
+            s["events"].append({"k": "compact", "t": t})
+        elif d.get("role") == "stop":
+            if not refused:  # version 2 also ends a turn as stopped when the person says no to a tool
+                s["events"].append({"k": "interrupt", "t": t})
+            refused = False
         if d.get("role") != "assistant":
             continue
+        refused = False
         if d.get("parentID") in own_commands:
             for p in mine:
                 state = _dict(p, "state")
@@ -231,6 +324,7 @@ def _session(row: dict, messages: list[dict], parts: dict[str, list[dict]], db_p
                 _follow(p, known)
                 s["events"].append(ev)
                 error = str(_dict(p, "state").get("error") or "")
+                refused = refused or error in (REJECTED, V2_DISMISSED)
                 if ev["rejected"] and FEEDBACK in error:
                     human(ev.get("t_end") or ev["t"], error.split(FEEDBACK, 1)[1].strip(), "reject_reason", i)
                 elif p.get("tool") == "question" and _answers(p)[0]:
@@ -264,9 +358,19 @@ def _add_subagent(parent: dict, child: dict) -> None:
     add_subagent_edits(parent, [dict(ev, sub=True) for ev in edits])
 
 
-def _read_db(con, db_path: str, cutoff: float | None, year_start: float | None, out: dict) -> None:
+def _read_db(con, db_path: str, cutoff: float | None, year_start: float | None, out: dict, seen: set) -> None:
     earliest = min((x for x in (cutoff, year_start) if x), default=None)
-    rows = {r["id"]: dict(r) for r in con.execute("SELECT * FROM session ORDER BY time_created")}
+    tables = {r["name"] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "seq" not in {r["name"] for r in con.execute("PRAGMA table_info(session_message)")}:
+        tables.discard("session_message")  # until June 2026 it was a draft, which OpenCode itself emptied later
+    if not tables & {"session", "session_v2"}:
+        raise sqlite3.DatabaseError("no table of chats")
+    rows: dict[str, dict] = {}
+    for table in ("session_v2", "session"):  # the old row wins, since only that one still says when a script ran the chat
+        for r in con.execute(f"SELECT * FROM {table}") if table in tables else ():
+            newest = max(r["time_updated"] or 0, rows.get(r["id"], {}).get("time_updated") or 0)
+            rows[r["id"]] = {**dict(r), "time_updated": newest}
+    rows = dict(sorted(rows.items(), key=lambda kv: kv[1].get("time_created") or 0))
 
     def root_of(sid: str) -> str:
         for _ in range(20):
@@ -276,27 +380,25 @@ def _read_db(con, db_path: str, cutoff: float | None, year_start: float | None, 
             sid = parent
         return sid
 
-    seen, built, children = set(), {}, []
+    built, children = {}, []
     for sid, row in rows.items():
         child = root_of(sid) != sid
         updated = parse_ts(row.get("time_updated"))
         if (earliest and updated and updated < earliest) or _is_script(rows[root_of(sid)]):
             continue
         messages = []
-        for m in con.execute("SELECT id, data FROM message WHERE session_id = ? ORDER BY time_created, id", (sid,)):
-            d = _json(m["data"])
+        for m in _messages(con, tables, sid):
+            d = m["data"]
             # a forked session starts with copies of the messages it was forked from
             key = (_dict(d, "time").get("created"), d.get("role"), d.get("modelID"))
             if child or key not in seen:
                 seen.add(key)
-                messages.append({"id": m["id"], "data": d})
+                messages.append(m)
         recent = not (cutoff and updated and updated < cutoff)
         if child and not recent:
             continue
-        parts: dict[str, list[dict]] = {}
-        wanted = [m["id"] for m in messages if recent or m["data"].get("role") == "user"]
-        for mid in wanted:
-            parts[mid] = [_json(p["data"]) for p in con.execute("SELECT data FROM part WHERE message_id = ? ORDER BY id", (mid,))]
+        parts = {m["id"]: _parts(con, tables, m, str(row.get("directory") or "")) for m in messages
+                 if recent or m["data"].get("role") == "user"}
         if not child:
             times = [t for m in messages if m["data"].get("role") == "user" and _typed(parts.get(m["id"], []))
                      for t in [_created(m["data"])] if t and (not year_start or t >= year_start)]
@@ -317,11 +419,11 @@ def _read_db(con, db_path: str, cutoff: float | None, year_start: float | None, 
 def read_all(cutoff: float | None, year_start: float | None = None, db_paths: list[str] | None = None) -> dict:
     """{found, sessions (from cutoff), year_times (prompt times from year_start), year_sessions, skipped (a reason or None)}."""
     db_paths = find_dbs() if db_paths is None else db_paths
-    out = {"found": bool(db_paths), "sessions": [], "year_times": [], "year_sessions": 0, "skipped": None}
+    out, seen = {"found": bool(db_paths), "sessions": [], "year_times": [], "year_sessions": 0, "skipped": None}, set()
     for db_path in db_paths:
         try:
             with _open_copy(db_path) as con:
-                _read_db(con, db_path, cutoff, year_start, out)
+                _read_db(con, db_path, cutoff, year_start, out, seen)
         except (OSError, sqlite3.Error):
             out["skipped"] = "Some of OpenCode's history could not be read, so it may be incomplete."
     out["year_times"].sort()

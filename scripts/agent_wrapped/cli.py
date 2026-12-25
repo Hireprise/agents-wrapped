@@ -24,7 +24,7 @@ import os
 import sys
 import webbrowser
 
-from . import __version__, api, facts, history, pipeline, quotes, scan, store
+from . import __version__, api, facts, habits, history, pipeline, quotes, scan, store
 from .engine import pp_labels
 from .engine.pp_common import read_json, write_json
 from .payload import coverage_note, preview, validate
@@ -74,7 +74,7 @@ def do_build(agents: list[str] | None, name: str | None, sharpened: bool, quiet:
     p = res["payload"]
     ideas = quotes.candidates(res["sessions"])
     quotes.save_candidates(ideas)
-    return {"agents": chosen, "type": p["type"]["primary"], "secondary": p["type"]["secondary"], "badges": p["badges"],
+    return {"agents": chosen, **habits.title(p), "type": p["type"]["primary"], "secondary": p["type"]["secondary"], "badges": p["badges"],
             "fit": p["type"]["fit"], "thin": res["persona"]["thin"], "basis": p["type"]["basis"], "label_problems": problems[:10], "problems": res["problems"],
             "bytes": len(json.dumps(p, ensure_ascii=False).encode()), "payload": paths["payload"], "preview": paths["preview"],
             "report": paths["report"], "quotes": [q["text"] for q in p["quotes"]], "quote_candidates": ideas,
@@ -157,7 +157,9 @@ def do_upload(open_it: bool) -> dict:
     store.save_claim(entry)
     if open_it and entry.get("owner_url"):
         webbrowser.open(entry["owner_url"])
-    return {"action": action, "url": entry["url"], "owner_url": entry["owner_url"], "version": entry.get("version"),
+    # the title on the page, once the server gives one
+    title = {"title": got["title"]} if isinstance(got.get("title"), str) else {}
+    return {"action": action, "url": entry["url"], "owner_url": entry["owner_url"], "version": entry.get("version"), **title,
             "quotes": [q["text"] for q in payload["quotes"]], "preview": os.path.join(store.out_dir(), "preview.txt"),
             "claim_saved": os.path.join(store.home(), "claim.json")}
 
@@ -221,7 +223,9 @@ def run_all() -> int:
     if up.get("error"):
         print(f"Upload failed: {up['error']}")
         return 1
-    print(f"\nOpen this and sign in to save your cards (only for you; it can edit or delete the page): {up['owner_url']}")
+    title = up.get("title") or res["title"]
+    print(f"\n{title}" + (f": {res['title_line']}" if res["title_line"] and title == res["title"] else ""))
+    print(f"Open this and sign in to save your cards (only for you; it can edit or delete the page): {up['owner_url']}")
     print(f"The link to share: {up['url']}")
     print(f"What was sent, in plain words: {up['preview']}")
     print(f"Your full local report (stays here): {res['report']}")

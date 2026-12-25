@@ -50,7 +50,8 @@ Keep it short:
 - Their link: `owner_url`, whole, with everything after the `#`. It is open in their browser already. It starts with a Google sign-in, which saves the cards to them so they aren't lost, then asks what name to show on the cards.
 - That link can edit or delete the page, so it is only for them. To share, they use the Share button on the page.
 - What was sent: the counts, plus the `quotes` in the upload's answer, word for word, or that no prompts were sent. They can read all of it in the `preview` file.
-- Their type, and the second one if there is one, such as "Orchestrator, part Delegator", and the most surprising of the build's `facts`. Facts are counted on this machine and are not on the page or in the upload.
+- Their title, such as "The Impatient Orchestrator". Use the `title` in the upload's answer, since that one is on the page. If it has none, the page doesn't show the habit yet: give the build's `title`, and say so. When the title is the same as the build's, add the build's `title_line`, word for word.
+- The most surprising of the build's `facts`. Facts are counted on this machine and are not on the page or in the upload.
 - Any `notes` from the build, such as which part of the year each agent counts for.
 
 Don't quote other prompts, `report.html` or the label batches in the chat, and don't offer the extras below.
@@ -91,4 +92,4 @@ Each backs up `settings.json` first. Give the backup path.
 
 ## The types
 
-The type is read from how they work, never graded: The Orchestrator, The Architect, The Pair Programmer, The Reviewer, The Investigator, The Delegator and The Vibe Coder. Everyone gets the nearest one, and a second when it is close. With `thin` history or a low `fit`, say it is the nearest match so far. Describe the work, not the person, and never present the type or the fluency profile as a verdict on their ability.
+The type is read from how they work, never graded: The Orchestrator, The Architect, The Pair Programmer, The Reviewer, The Investigator, The Delegator and The Vibe Coder. Everyone gets the nearest one, and a second when it is close. The word in front of it in the title is a habit, such as Impatient: the one of 15 numbers that is furthest past its cut-off. If none gets there, the title is the type alone. With `thin` history or a low `fit`, say it is the nearest match so far. Describe the work, not the person, and never present the type or the fluency profile as a verdict on their ability.

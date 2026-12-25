@@ -51,7 +51,7 @@ To keep it as a skill, clone this repo to `~/.claude/skills/agent-wrapped` (Clau
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` | The same files, timestamps only |
 | Cursor | `state.vscdb` in Cursor's `globalStorage`, read from a copy | The same database, timestamps only |
 | Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | `logs.json` in each project folder |
-| OpenCode | `~/.local/share/opencode/opencode*.db`, or under `$XDG_DATA_HOME` | The same database |
+| OpenCode, versions 1 and 2 | `~/.local/share/opencode/opencode*.db`, or under `$XDG_DATA_HOME` | The same database |
 | Antigravity CLI | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript*.jsonl` | The same transcripts |
 
 Only the terminal writes Claude Code's prompt log. If you mostly use Claude Code in VS Code, it counts for the last 30 days on the year cards, while every other agent still counts for as far back as its logs go. The page says which part of the year each agent covers.
@@ -68,4 +68,4 @@ Everything it writes goes under `~/.agent-wrapped/`. `out/report/report.html` is
 
 ## How the type is read
 
-By counting how you work, not by grading you. `references/scoring.md` has the rules. The scoring engine is a fork of Pairprint (MIT).
+By counting how you work, not by grading you. `references/scoring.md` has the rules. The word in front of the type, as in "The Impatient Orchestrator", is your strongest habit: the one of 15 numbers furthest past its cut-off. `scripts/agent_wrapped/contract/types.json` lists them. The scoring engine is a fork of Pairprint (MIT).
