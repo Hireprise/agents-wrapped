@@ -37,7 +37,8 @@ def _rows(j: dict, key: str) -> list[dict]:
 
 
 def read() -> dict | None:
-    """{active (days), tokens ({day: {model: count}}), models ({model: lifetime count}), first (day)}; None without the file."""
+    """{active (days), messages ({day: count}), started (chats, {day: count}), tokens ({day: {model: count}}), models ({model:
+    lifetime count}), first (day)}; None without the file."""
     try:
         with open(os.path.join(config_dir(), "stats-cache.json"), encoding="utf-8") as fh:
             j = json.load(fh)
@@ -45,7 +46,13 @@ def read() -> dict | None:
         return None
     if not isinstance(j, dict):
         return None
-    active = {d for r in _rows(j, "dailyActivity") if (d := _day(r.get("date"))) and _count(r.get("messageCount"))}
+    messages: Counter = Counter()
+    started: Counter = Counter()
+    for r in _rows(j, "dailyActivity"):
+        d = _day(r.get("date"))
+        if d and _count(r.get("messageCount")):
+            messages[d] += _count(r["messageCount"])
+            started[d] += _count(r.get("sessionCount"))
     tokens: dict[date, Counter] = {}
     for r in _rows(j, "dailyModelTokens"):
         d, by_model = _day(r.get("date")), r.get("tokensByModel")
@@ -56,7 +63,7 @@ def read() -> dict | None:
         if isinstance(u, dict):
             models[str(m)] += sum(_count(u.get(k)) for k in ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"))
     first = parse_ts(j.get("firstSessionDate"))
-    return {"active": active, "tokens": tokens, "models": models, "first": datetime.fromtimestamp(first).date() if first else None}
+    return {"active": set(messages), "messages": messages, "started": started, "tokens": tokens, "models": models, "first": datetime.fromtimestamp(first).date() if first else None}
 
 
 def active_days(stats: dict | None, prompted: set[date], w: dict, utc_offset_s: float, busy: set[date] = frozenset()) -> set[date]:
@@ -78,8 +85,27 @@ def active_days(stats: dict | None, prompted: set[date], w: dict, utc_offset_s: 
     return {d for d in older if not (step and d + step in older and d - step not in older)}
 
 
+def whole_days(stats: dict | None, mine: dict[date, int], chats: list[set[date]], w: dict) -> dict[date, int]:
+    """{day: messages} for the days before the last 30 that the file saw in full, or nothing when it can't be trusted.
+
+    `mine` is our own count of the same messages from the conversations on disk, and has to agree on the last 30 days.
+    The file sees only the chats that still exist when the Stats tab is opened. `chats` holds the days of each chat in the
+    prompt log: where fewer began on a day than it says, that day is left out, and so are the days those chats went on for.
+    """
+    if not stats:
+        return {}
+    both = [stats["messages"][d] / n for d, n in mine.items() if n and w["recent_from"] <= d < w["end_day"] and d in stats["messages"]]
+    if not both or not AGREES[0] <= statistics.median(both) <= AGREES[1]:
+        return {}
+    began = Counter(min(days) for days in chats)
+    missed = {d for d, n in began.items() if stats["started"][d] < AGREES[0] * n}
+    unsure = set().union(*(days for days in chats if min(days) in missed))
+    return {d: n for d, n in stats["messages"].items() if date(w["year"], 1, 1) <= d < w["recent_from"] and d not in unsure}
+
+
 def tokens(replies: dict, stats: dict | None, w: dict) -> dict | None:
-    """{from, to, models ({model: tokens}), saved (whether older counts came from the file)} for the year so far.
+    """{from, to, models ({model: tokens}), saved (whether older counts came from the file), days (those the file gave)}
+    for the year so far.
 
     `replies` is our own count from the conversations still on disk ({id: (time, model, tokens)}), and always gives the
     last 30 days. The file adds the days before them, once it agrees with our count on the days both have.
@@ -112,5 +138,6 @@ def tokens(replies: dict, stats: dict | None, w: dict) -> dict | None:
     if not days:
         return None
     total = sum(days.values(), Counter()) + undated
+    from_file = {d for d in days if days[d] is not mine.get(d)} | ({d for d in stats["active"] if d not in stats["tokens"]} if undated else set())
     return {"from": min([*days, *([first] if first else [])]), "to": max(days), "models": total,
-            "saved": bool(undated) or any(days[d] is not mine.get(d) for d in days)}
+            "saved": bool(from_file or undated), "days": from_file}

@@ -86,6 +86,15 @@ def is_shout(text: str) -> bool:
     return len(letters) >= 8 and len(text.split()) >= 2 and sum(c.isupper() for c in letters) / len(letters) >= 0.8
 
 
+def marks(text: str | None) -> tuple[list[str], str | None, int]:
+    """What a prompt adds to the counts: the names of the little ones it counts for, its first word if that is on the list,
+    and how many words it has."""
+    own = own_text(text)
+    found = [("please", PLEASE_RX.search(own)), ("thanks", THANKS_RX.search(own)), ("it_works", IT_WORKS_RX.search(own)),
+             ("questions", "?" in own), ("shouts", is_shout(own))]
+    return [name for name, hit in found if hit], opener(text), len(own.split())
+
+
 def agent_intervals(sessions: list[dict]) -> list[tuple[float, float]]:
     """When each agent was at work: the stretches of every session with a prompt, and every subagent's run."""
     out = []
@@ -317,7 +326,9 @@ def collect(sessions: list[dict], labels: dict) -> dict:
 
     texts = [ev.get("text") or "" for ev in prompts if ev.get("via") in ("prompt", "queued")]
     owns = [own_text(t) for t in texts]
-    openers = Counter(w for w in (opener(t) for t in texts) if w)
+    marked = [marks(t) for t in texts]
+    said = Counter(name for names, _, _ in marked for name in names)
+    openers = Counter(w for _, w, _ in marked if w)
     top_opener = openers.most_common(1)[0] if openers else None
     shortest = min((o for o in owns if o), key=len, default=None)
     word_counts = [word_count(t) for t in texts if own_text(t)]
@@ -342,8 +353,7 @@ def collect(sessions: list[dict], labels: dict) -> dict:
         "redirects": {"interrupts": sum(1 for s in sessions for ev in s["events"] if ev.get("k") == "interrupt"),
                       "rejections": sum(1 for ev in tools if ev.get("rejected") and ev.get("by") == "person"),
                       "corrections": corrections},
-        "fun": {"please": sum(1 for t in owns if PLEASE_RX.search(t)),
-                "thanks": sum(1 for t in owns if THANKS_RX.search(t)),
+        "fun": {"please": said["please"], "thanks": said["thanks"],
                 "opener": {"word": top_opener[0], "count": top_opener[1]} if top_opener and top_opener[1] >= 3 else None,
                 "shortest_prompt": {"chars": len(shortest), "word": opener(shortest) if shortest and opener(shortest) == shortest.lower().strip(".!?, ").replace("'", "") else None} if shortest else None,
                 "longest_prompt_words": min(max(word_counts, default=0), 200_000),  # the most the server takes
@@ -351,10 +361,9 @@ def collect(sessions: list[dict], labels: dict) -> dict:
                 "plan_mode": sum(1 for ev in tools if ev.get("name") == "ExitPlanMode"),
                 "compactions": sum(1 for s in sessions for ev in s["events"] if ev.get("k") == "compact"),
                 "projects": len({(s.get("cwd") or "").replace("\\", "/").lower().rstrip("/") for s in sessions if s.get("cwd") and prompts_of(s)}),
-                "it_works": sum(1 for t in owns if IT_WORKS_RX.search(t)),
-                "questions": sum(1 for t in owns if "?" in t),
+                "it_works": said["it_works"], "questions": said["questions"],
                 "absolutely_right": sum(s.get("absolutely_right") or 0 for s in sessions),
-                "shouts": sum(1 for t in owns if is_shout(t))},
+                "shouts": said["shouts"]},
     }
 
 

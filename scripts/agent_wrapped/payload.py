@@ -9,6 +9,7 @@ from datetime import date, datetime, timezone
 from . import __version__, quotes
 from .allowlists import ALLOW, MODEL_SLUG_RX, OPENERS, TYPES, model_label
 from .engine.pp_common import DIMENSIONS, SUBSKILLS
+from .estimate import MARKS, REDIRECTS, WORK, about, estimate
 from .scan import LABELS
 from .stats import activity, agent_block, badges, clock_and_streaks, collect, months, prompts_of, totals, year_times
 
@@ -87,6 +88,9 @@ def build(scan_result: dict, chosen: list[str], labels: dict, card: dict, detail
         "totals": totals([s for a in got for s in got[a]["whole"]], labels, got, w),
         "activity": activity(got, w),
     }
+    # With no older conversation left there are no totals, and the last 30 days are all that was counted.
+    counts = {**(payload["totals"] or c), "agents": agents}
+    payload["estimates"] = estimate(got, labels, counts, payload["activity"], w)
     payload["badges"] = badges(payload)
     if payload["checks"]["checked_share"] is not None:
         payload["checks"]["checked_share"] = round(float(payload["checks"]["checked_share"]), 3)
@@ -143,6 +147,8 @@ def _counts(obj, where: str, bad: list[str]) -> None:
 
 TOTALS_KEYS = ["from", "to", "at_least", "prompts", "active_days", "models", "tokens", "code", "sessions", "languages", "toolbelt",
                "redirects", "fun"]
+ESTIMATE_KEYS = ["from", "to", "counted", "prompts", "saved_prompts", "active_minutes", "subagents", "lines_added", "lines_removed",
+                 "files_touched", "words_typed", "output_tokens", "tokens", "redirects", "fun"]
 ACTIVITY_KEYS = ["from", "to", "prompts", "active_days", "longest_streak", "months", "busiest_day", "first_prompt", "at_least"]
 
 
@@ -192,9 +198,27 @@ def _check_history(p: dict, bad: list[str]) -> None:
         _counts({k: act[k] for k in ACTIVITY_KEYS[2:]}, "activity", bad)
 
 
+def _check_estimates(p: dict, bad: list[str]) -> None:
+    """The year with its missing part filled in: whole numbers only, and one word from the fixed list."""
+    e = p["estimates"]
+    if e is None or not _keys(e, ESTIMATE_KEYS, "estimates", bad):
+        return
+    if not (_span(e) and isinstance(e["counted"], bool) and all(_int(e[k]) for k in ESTIMATE_KEYS[3:-2])):
+        bad.append("estimates")
+    if _keys(e["redirects"], REDIRECTS, "estimates.redirects", bad) and not all(_int(v) for v in e["redirects"].values()):
+        bad.append("estimates.redirects")
+    f = e["fun"]
+    if _keys(f, [*MARKS, *WORK, "opener"], "estimates.fun", bad):
+        first = f["opener"]
+        if not all(_int(f[k]) for k in MARKS + WORK):
+            bad.append("estimates.fun")
+        if first is not None and not (set(first) == {"word", "count"} and first["word"] in OPENERS and _int(first["count"])):
+            bad.append("estimates.fun.opener")
+
+
 def from_older_build(p: dict) -> bool:
     """A payload.json that an earlier version of this skill left behind: it lacks fields the server now gets."""
-    return isinstance(p, dict) and (not {"totals", "activity"} <= set(p) or any(not {"conversations", "usage"} <= set(a) for a in p.get("agents") or []))
+    return isinstance(p, dict) and (not {"totals", "activity", "estimates"} <= set(p) or any(not {"conversations", "usage"} <= set(a) for a in p.get("agents") or []))
 
 
 def validate(p: dict) -> list[str]:
@@ -203,7 +227,7 @@ def validate(p: dict) -> list[str]:
         return ["This build was made by an older Agent Wrapped. Run build again."]
     top = ["schema", "client", "display_name", "generated_at", "year", "tz_offset_minutes", "windows", "agents", "months", "type",
            "badges", "models", "tokens", "code", "clock", "streaks", "sessions", "languages", "toolbelt", "redirects", "fun",
-           "checks", "integrity", "fluency", "quotes", "totals", "activity"]
+           "checks", "integrity", "fluency", "quotes", "totals", "activity", "estimates"]
     if not _keys(p, top, "payload", bad):
         return bad
     if p["schema"] != SCHEMA:
@@ -237,6 +261,7 @@ def validate(p: dict) -> list[str]:
         bad.append("badges")
     _check_counted(p, "", bad)
     _check_history(p, bad)
+    _check_estimates(p, bad)
     if len(p["clock"]["hours"]) != 24 or len(p["clock"]["weekdays"]) != 7 or sum(p["clock"]["hours"]) != sum(p["clock"]["weekdays"]):
         bad.append("clock")
     if not _share(p["checks"]["checked_share"]) or not _share(p["integrity"]["confidence"]):
@@ -289,8 +314,28 @@ def coverage_note(p: dict) -> str | None:
     return "The page counts " + "; ".join(f"{LABELS[a['agent']]}: {_covers(a, p)}" for a in covered) + "."
 
 
+def _estimated(p: dict) -> list[str]:
+    """For a year with estimates: how much is missing, what fills it, and what still covers the last 30 days only."""
+    e, recent = p["estimates"], p["windows"]["recent"]
+    gone = [a["agent"] for a in p["agents"] if (a["conversations"] or {}).get("partial")]
+    if gone == ["claude-code"]:
+        lost = f"Claude Code deletes older conversations, so {e['prompts'] - e['saved_prompts']:,} of the {e['prompts']:,} prompts on record have lost theirs."
+    else:
+        lost = f"Older conversations are missing for {e['prompts'] - e['saved_prompts']:,} of the {e['prompts']:,} prompts on record."
+    what, checks = ["The type"], p["checks"]
+    if any((a["coverage"] or {}).get("partial") for a in p["agents"]):
+        what.append("the agent status")
+    if (checks["checked_share"] or 0) >= 0.5 and checks["batches"] >= 10:  # when the page has a card for it
+        what.append("how changes get checked")
+    said = f"{', '.join(what[:-1])} and {what[-1]} are" if what[1:] else f"{what[0]} is"
+    return [lost, "Numbers with a ~ include an estimate for those, from each day's prompts and messages and from the conversations that are left.",
+            f"{said} read from the last {recent['days']} days."]
+
+
 def history_notes(p: dict) -> list[str]:
     """What the logs no longer hold, and which counts reach further back all the same. The page says the same."""
+    if p.get("estimates"):
+        return _estimated(p)
     recent, out = p["windows"]["recent"], []
     for a in p["agents"]:
         c, u, seen = a["conversations"], a["usage"], a["coverage"]
@@ -335,6 +380,14 @@ def preview(p: dict) -> str:
         lines.append(f"- Every conversation still on this computer, {_day(tot['from'])} to {_day(tot['to'])}: {more}{se['active_minutes'] // 60:,} hours with an agent at "
                      f"work, {_n(cd['lines_added'])} lines added in {_n(cd['files_touched'])} files, {_n(tf['please'])} pleases, and the same other counts as "
                      "the last 30 days below.")
+    est = p.get("estimates")
+    if est:
+        measured = tot or p
+        hours = about(est["active_minutes"] // 60, measured["sessions"]["active_minutes"] // 60)
+        lines.append(f"- The same for the whole time, {_day(est['from'])} to {_day(est['to'])}, with an estimate for the {est['prompts'] - est['saved_prompts']:,} prompts "
+                     f"whose conversation is gone: about {hours:,} hours, {about(est['lines_added'], measured['code']['lines_added']):,} lines in "
+                     f"{about(est['files_touched'], measured['code']['files_touched']):,} files and {_big(about(est['tokens'], sum((a['usage'] or {}).get('total', 0) for a in p['agents']))).replace('.0', '')} "
+                     f"tokens, {_n(est['fun']['please'])} pleases{' (counted in the prompt log)' if est['counted'] else ''} and the other small counts.")
     for a in p["agents"]:
         surf = ", ".join(f"{ALLOW['surfaces'][k]} {v}" for k, v in a["surfaces"].items() if v)
         lines.append(f"- {LABELS[a['agent']]}: {_n(a['recent']['sessions'])} sessions and {_n(a['recent']['prompts'])} prompts "

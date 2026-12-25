@@ -45,11 +45,11 @@ To keep it as a skill, clone this repo to `~/.claude/skills/agent-wrapped` (Clau
 
 ## What it reads
 
-Your type and how you work are read from the last 30 days. Hours, lines, tokens and the small counts cover every conversation of the year that is still on your machine.
+Your type and how you work are read from the last 30 days. Hours, lines, tokens and the small counts cover the whole year: every conversation that is still on your machine is counted, and what Claude Code has deleted is estimated.
 
 | Agent | Conversations | Prompt times and other counts for the year |
 |---|---|---|
-| Claude Code | `~/.claude/projects/**/*.jsonl` (deleted after 30 days by default) | Prompt times from `~/.claude/history.jsonl`, tokens and active days from `~/.claude/stats-cache.json`, and the counters in `~/.claude.json` |
+| Claude Code | `~/.claude/projects/**/*.jsonl` (deleted after 30 days by default) | Prompt times and small counts from `~/.claude/history.jsonl`, tokens, messages and active days from `~/.claude/stats-cache.json`, and the counters in `~/.claude.json` |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` | The same files, timestamps only |
 | Cursor | `state.vscdb` in Cursor's `globalStorage`, read from a copy | The same database, timestamps only |
 | Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | `logs.json` in each project folder |
@@ -58,7 +58,18 @@ Your type and how you work are read from the last 30 days. Hours, lines, tokens 
 
 Only the terminal writes Claude Code's prompt log. If you mostly use Claude Code in VS Code, some of your earlier prompts can't be counted, and the numbers they would change are shown as a minimum, such as "177+ active days".
 
-Claude Code deletes conversations after 30 days, so its hours and lines rarely reach back further, while every other agent counts for as far back as its logs go. Its tokens do reach back: they come from the statistics behind the Stats tab of `/usage`, which Claude Code keeps, and which are used only when they agree with a fresh count of your last 30 days. Claude Code saves them only when you open that tab, so open it once before you make your Wrapped if you never have. The page says which part of the year each agent covers.
+### How the missing months are estimated
+
+Claude Code deletes conversations after 30 days, and with them the hours, the lines and the small counts. So that every card covers the same months, those are filled in from two things that it keeps: the time of each prompt, and the number of messages per day in the statistics behind the Stats tab of `/usage`. They are used only when they agree with a fresh count of your last 30 days.
+
+- The conversations still on your machine show how much time, code and tokens go with one prompt. Older prompts count for less when they set off fewer messages back then, or when the gaps between them were shorter.
+- Only the missing part is estimated. What was counted stays as it is, and so do your prompts, active days, streak and longest session. Pleases, questions and the like are counted in the prompt log where it has them. That text is read on your machine and dropped; only the counts are sent.
+- A "~" marks every number that is part estimate, rounded to what the estimate can carry. A "+" marks a minimum.
+- With fewer than 20 prompts or 3 days of conversations to learn from, nothing is estimated and the cards say what they cover.
+
+How close is it? On one developer's logs, we hid conversations from before the last 30 days that were still there. The hours filled in for them came within 2% of the real ones and the lines within 10%. Without the statistics to go by, both came out about a third too low, and with only 14 days to learn from, the lines came out at half. So read a "~" as a fair guess that leans low, not as a count.
+
+Claude Code saves its statistics only when you open the Stats tab, so open it once before you make your Wrapped if you never have. The page says how many prompts are estimated for, and which part of the year each agent covers.
 
 To name your tech stack, it also reads the dependency files of the projects you worked in: `package.json`, `requirements.txt`, `go.mod` and the like. Only dependency names on a fixed list are kept, and they stay in the local report.
 
