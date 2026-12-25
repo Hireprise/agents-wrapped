@@ -8,13 +8,13 @@ Paste this into Claude Code, Codex, Cursor, OpenCode, Gemini CLI or Antigravity 
 Make my Agent Wrapped and put it online: read https://agent-wrapped-ten.vercel.app/agent.md and follow it. No questions, just send me the link.
 ```
 
-Your agent counts your year from the logs already on your machine and puts up an unlisted page of up to 13 cards: your coder type, hours with agents, tokens used, lines written, your biggest day, your funniest prompt and more. It asks nothing on the way. At the end it gives you your link and tells you what it sent. Open it, sign in with Google so the cards are saved to you, and choose the name they show.
+Your agent counts your year from the logs already on your machine and puts up an unlisted page of up to 14 cards: your coder type, hours with agents, tokens used, lines written, your biggest day, your power hour, your funniest prompt and more. It asks nothing on the way. At the end it gives you your link and tells you what it sent. Open it, sign in with Google so the cards are saved to you, and choose the name they show.
 
 ## What gets uploaded
 
 One file, `payload.json`, about 3 to 8 KB:
 
-- Counts, dates, and names from fixed lists (agents, models, languages, commands and tools).
+- Counts, dates, and names from fixed lists (agents, models, languages, commands and tools). The counts include how many prompts you sent on each day and at each hour.
 - Up to three of your own short prompts for the quote card, picked by your agent. It is only offered prompts of up to 80 characters in which every word is on a list of ordinary words (`scripts/agent_wrapped/plain_words.py`), which leaves out the names of clients, projects and people unless a name is itself such a word. Prompts with a link, email, path, code, an amount or a number of three digits or more are left out too.
 
 It never holds code, file paths, project or repo names, branch names or session ids, so it is made to be safe on a work laptop. If your company has rules about sharing usage counts, check them first. To check it before it goes, add "show me before you send it" to the prompt.

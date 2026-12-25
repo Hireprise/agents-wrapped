@@ -1,4 +1,5 @@
-"""Fun facts about one person, counted by rules from their logs. They stay on this machine: no upload carries them yet.
+"""Fun facts about one person, counted by rules from their logs. They stay on this machine: no upload carries them.
+The page can say the quiet hours too, which it works out from the prompts of each hour in the upload.
 
 Each is a number and a fixed sentence, never the words of a prompt, a file name or a project name.
 """
