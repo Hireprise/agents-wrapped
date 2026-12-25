@@ -143,6 +143,59 @@ def labels_for(sessions):
     return out
 
 
+def changes(check) -> None:
+    """Edits made outside the edit tools count as changes, and everyone gets a type."""
+    from ..persona import pick_type
+    from ..readers import antigravity
+    from .pp_common import UNKNOWN_FILE, shell_writes
+    for name, cmd, want in (
+            ("in-place sed", "cd app && sed -i 's/a;b/c > d/' src/x.ts", ["src/x.ts"]),
+            ("heredoc to a file", "cat > \"src/new file.ts\" <<'E'\nif (a > b) {}\nE\nnpm test", ["src/new file.ts"]),
+            ("redirect after the heredoc tag", "cat <<E > src/y.ts\nhi\nE", ["src/y.ts"]),
+            ("inline Python that saves a file", "python - <<'E'\nopen('src/a.py','w').write(s)\nE", [UNKNOWN_FILE]),
+            ("PowerShell", "'x' | Set-Content -Encoding utf8 -Path src/z.ps1", ["src/z.ps1"]),
+            ("echo into tee", "echo hi | tee -a notes.md", ["notes.md"]),
+            ("reading only", "sed -n 1,9p a.ts; grep -rn 'x > y' src; cat a.ts 2>/dev/null", []),
+            ("a program's own output", "npm test > result.txt; pytest | tee run.txt; echo done >&2", []),
+            ("quoted arrows", "echo \"a > b\"; git commit -m 'x > y.ts'", []),
+            ("scratch files", "S=/tmp/work; cat > \"$S/t.py\" <<E\nx\nE\ncd /tmp/work && echo 1 > a.py", []),
+            ("an inline script in a scratch folder", "cd /tmp/work && python - <<'E'\np='a.py'; open(p,'w').write(s)\nE", []),
+            ("a target it can't resolve", "echo 1 > $OUT/a.ts", [])):
+        check(f"shell writes: {name}", shell_writes(cmd), want)
+
+    folder = tempfile.mkdtemp(prefix="pairprint-agy-")
+    try:
+        sessions = []
+        for i in range(10):
+            p = os.path.join(folder, f"{i}.jsonl")
+            at = f"2026-12-{i + 10}T10:0"
+            with open(p, "w", encoding="utf-8") as fh:
+                for r in ({"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": at + "0:00Z", "content": "<USER_REQUEST>Add a retry limit to api/client.ts</USER_REQUEST>"},
+                          {"type": "PLANNER_RESPONSE", "created_at": at + "1:00Z", "content": "Editing", "tool_calls": [
+                              {"name": "replace_file_content", "args": {"TargetFile": json.dumps("/work/api/client.ts")}}]}):
+                    fh.write(json.dumps(r) + "\n")
+            sessions.append(antigravity.read_session(p, f"agy{i:05d}", None))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    labels = pp_labels.pattern_labels(sessions)
+    tasks = [pp_tasks.analyse(t, labels) for s in sessions for t in pp_tasks.segment(s, labels)]
+    check("Antigravity edits are changes, not questions", {t["size"] for t in tasks}, {"C1"})
+    _, detail = pp_profile.build(sessions, tasks, {"model": 0, "pattern": 10, "model_share_in_tasks": 0.0})
+    check("ten plain edits are not an Investigator", pick_type(detail, 10, 10, "patterns")["primary"] != "investigator", True)
+
+    s = {"id": "s", "events": [{"k": "tool", "name": "Agent", "t": 1.0}, {"k": "tool", "name": "Agent", "t": 5.0}]}
+    pp_claude.credit_subagent_edits([s], [(3.0, "/r/a.ts", "sub:s"), (9.0, "/r/b.ts", "sub:s"), (9.0, "/tmp/x/c.ts", "sub:s")])
+    check("subagent edits land on the call that started them", [ev.get("writes") for ev in s["events"]], [["/r/a.ts"], ["/r/b.ts"]])
+
+    mixed = {"A": 0.77, "O": 0.62, "O_big": 0.7, "P": 0, "Q_turns": 0.1, "Q_tasks": 0.1, "T": 3, "X": 3, "RO": 0, "context": 50, "steering": 20, "weak_or_loop": False}
+    both = pick_type({"archetype": {**pp_profile.archetypes(mixed), "measures": mixed}}, 100, 50, "patterns")
+    check("a close second type is named too", (both["primary"], both["secondary"]), ("orchestrator", "delegator"))
+    none = dict.fromkeys(("A", "O", "O_big", "P", "Q_turns", "Q_tasks", "T", "X", "RO", "context", "steering"))
+    check("someone who fits nothing still gets a type",
+          pick_type({"archetype": {**pp_profile.archetypes({**none, "A": 0.45, "X": 0, "weak_or_loop": False}), "measures": none}}, 3, 1, "patterns")["primary"]
+          in pp_profile.ARCH_LABEL, True)
+
+
 def run() -> dict:
     results, failed = [], 0
 
@@ -200,6 +253,7 @@ def run() -> dict:
               ("points_to_material" in pl["checks"], "names_target" in pl["checks"]), (True, False))
         check("a short correction is a steer", pp_labels.pattern_label({"text": "round after adding tax, not before"}, False)["type"], "steer")
         check("thanks is other", pp_labels.pattern_label({"text": "thanks!"}, False)["type"], "other")
+        changes(check)
         pat = pp_labels.pattern_labels([sa, sb])
         typed = [pat[ev["id"]]["type"] for ev in ha]
         results.append(f"INFO pattern labels for Task A turns: {typed}")

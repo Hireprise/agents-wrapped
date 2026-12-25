@@ -16,7 +16,7 @@ import zlib
 
 from ..engine.pp_codex import _patch_stats
 from ..engine.pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_scratch, is_sensitive,
-                                parse_ts, weakens, weakens_command)
+                                parse_ts, shell_writes, weakens, weakens_command)
 
 MAX_COMPOSERS = 5000
 MAX_BUBBLES = 200_000
@@ -124,12 +124,12 @@ def _session(composer: dict, bubbles: list[dict], db_path: str, cutoff: float | 
             add, rem, added, removed = _edit_size(name, args)
             ev.update({"name": "Edit", "file": p, "add": add, "rem": rem, "scratch": is_internal(p) or is_scratch(p),
                        "sensitive": is_sensitive(p), "instr": bool(INSTRUCTION_FILE_RX.search(p)), "weaken": weakens(added, removed),
-                       "raw_name": name})
+                       "raw_name": name, "edit_no_lines": not (add or rem)})
         elif name in SHELL_NAMES:
             cmd = str(args.get("command") or "")
             result = _json(tool.get("result")) or {}
             code = result.get("exitCode", result.get("exit_code")) if isinstance(result, dict) else None
-            ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, ""), "raw_name": name,
+            ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, ""), "writes": shell_writes(cmd), "raw_name": name,
                        "err": ev["err"] or (code is not None and str(code) not in ("0", ""))})
             if weakens_command(cmd, ev["cls"]):
                 ev["weaken"] = True

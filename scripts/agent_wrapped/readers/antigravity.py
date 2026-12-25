@@ -12,7 +12,7 @@ import re
 import zlib
 
 from ..engine.pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_scratch, is_sensitive,
-                                parse_ts, weakens_command)
+                                parse_ts, shell_writes, weakens_command)
 
 REQUEST_RX = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 EDIT_NAMES = {"write_to_file", "replace_file_content", "multi_replace_file_content"}
@@ -91,12 +91,12 @@ def read_session(path: str, cid: str, cutoff: float | None) -> dict | None:
                 cmd, cwd = _arg(args, "CommandLine"), _arg(args, "Cwd")
                 if cwd and not s["cwd"]:
                     s["cwd"] = cwd
-                ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, cwd)})
+                ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, cwd), "writes": shell_writes(cmd)})
                 if weakens_command(cmd, ev["cls"]):
                     ev["weaken"] = True
             elif name in EDIT_NAMES:
                 p = _arg(args, "TargetFile")
-                # agy records no line counts, so an edit counts as one changed line and the lines card hides
+                # agy records no line counts: the scorer sizes these edits by files, and the lines card hides
                 ev.update({"name": "Edit", "file": p, "add": 0, "rem": 0, "edit_no_lines": True,
                            "scratch": is_internal(p) or is_scratch(p), "sensitive": is_sensitive(p),
                            "instr": bool(INSTRUCTION_FILE_RX.search(p))})

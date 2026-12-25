@@ -11,7 +11,7 @@ import re
 import zlib
 
 from ..engine.pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_scratch, is_sensitive,
-                                parse_ts, runs, weakens_command)
+                                parse_ts, runs, shell_writes, weakens_command)
 
 IGNORED_PREFIXES = ("/", "?", "<session_context>", "<hook_context>")
 INTERRUPTED = "[The previous response was interrupted"
@@ -127,7 +127,7 @@ def _tool_event(tc: dict, t, cwd: str) -> dict:
           "err": status == "error", "by": "person" if status == "cancelled" else None, "rejected": status == "cancelled"}
     if name == "run_shell_command":
         cmd = str(args.get("command") or "")
-        ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, cwd)})
+        ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, cwd), "writes": shell_writes(cmd)})
         if weakens_command(cmd, ev["cls"]):
             ev["weaken"] = True
     elif name in ("replace", "write_file", "edit", "smart_edit"):

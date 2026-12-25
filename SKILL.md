@@ -50,6 +50,7 @@ Keep it short:
 - Their link: `owner_url`, whole, with everything after the `#`. It is open in their browser already. It starts with a Google sign-in, which saves the cards to them so they aren't lost, then asks what name to show on the cards.
 - That link can edit or delete the page, so it is only for them. To share, they use the Share button on the page.
 - What was sent: the counts, plus the `quotes` in the upload's answer, word for word, or that no prompts were sent. They can read all of it in the `preview` file.
+- Their type, and the second one if there is one, such as "Orchestrator, part Delegator", and the most surprising of the build's `facts`. Facts are counted on this machine and are not on the page or in the upload.
 - Any `notes` from the build, such as which part of the year each agent counts for.
 
 Don't quote other prompts, `report.html` or the label batches in the chat, and don't offer the extras below.
@@ -90,4 +91,4 @@ Each backs up `settings.json` first. Give the backup path.
 
 ## The types
 
-The type is read from how they work, never graded: The Orchestrator, The Architect, The Pair Programmer, The Reviewer, The Investigator, The Delegator, The Vibe Coder and The Shapeshifter (a mix, or too few sessions to tell). Describe the work, not the person, and never present the type or the fluency profile as a verdict on their ability.
+The type is read from how they work, never graded: The Orchestrator, The Architect, The Pair Programmer, The Reviewer, The Investigator, The Delegator, and The Vibe Coder. Everyone gets the nearest one, and a second when it is close. With `thin` history or a low `fit`, say it is the nearest match so far. Describe the work, not the person, and never present the type or the fluency profile as a verdict on their ability.

@@ -55,17 +55,17 @@ def _confidence(n, minimum, steps):
     return CONF[max(0, c - steps)]
 
 
-def _fit_ge(x, t, rng):
+def _fit_ge(x, t, rng, width=0.1):
     if x is None:
         return 0.0
-    m = 0.1 * rng
+    m = width * rng
     return max(0.0, min(1.0, (x - (t - m)) / (2 * m)))
 
 
-def _fit_le(x, t, rng):
+def _fit_le(x, t, rng, width=0.1):
     if x is None:
         return 0.0
-    m = 0.1 * rng
+    m = width * rng
     return max(0.0, min(1.0, ((t + m) - x) / (2 * m)))
 
 
@@ -123,7 +123,9 @@ def measures(tasks, x_points, ctx_score, steer_score):
     work = [t for t in tasks if t["size"] in ("C1", "C2", "C3")]
     big = [t for t in tasks if t["size"] in ("C2", "C3")]
     a1 = min(1.0, math.log2(1 + sum(t["tool_calls"] for t in tasks) / H) / math.log2(41))
-    a2 = min(1.0, sum(t["lines"] for t in tasks) / H / 200)
+    lines = sum(t["lines"] for t in tasks)
+    # a tool that logs no line counts leaves this part out; it doesn't score zero
+    a2 = None if not lines and any(t.get("unsized") for t in tasks) else min(1.0, lines / H / 200)
     dp, ds = sum(t["decided_person"] for t in tasks), sum(t["decided_settings"] for t in tasks)
     a3 = ds / (dp + ds) if dp + ds else None
     A = mean([a1, a2, a3])
@@ -143,20 +145,39 @@ def measures(tasks, x_points, ctx_score, steer_score):
     return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in m.items()}
 
 
-def archetypes(m):
-    fits = {
-        "orchestrator": [_fit_ge(m["A"], .6, 1), _fit_ge(m["O"], .6, 1), _fit_ge(m["X"], 2, 4)],
-        "architect": [_fit_ge(m["P"], .6, 1), _fit_ge(m["context"], 75, 100), _fit_le(m["T"], 4, 10)],
-        "reviewer": [_fit_ge(m["O"], .75, 1), _fit_le(m["A"], .6, 1), _fit_ge(m["RO"], .25, 1)],
-        "investigator": [max(_fit_ge(m["Q_turns"], .3, 1), _fit_ge(m["Q_tasks"], .4, 1))],
-        "pair_programmer": [_fit_ge(m["T"], 6, 10), _fit_ge(m["A"], .3, 1), _fit_le(m["A"], .6, 1), _fit_ge(m["steering"], 55, 100)],
-        "delegator": [_fit_ge(m["A"], .6, 1), _fit_le(m["T"], 3, 10), _fit_ge(m["O"], .35, 1), _fit_le(m["O"], .6, 1)],
-        "autopilot": [_fit_ge(m["A"], .6, 1), _fit_le(m["O_big"], .35, 1), 1.0 if m["weak_or_loop"] else 0.0],
+SECOND_NEAR = 0.5
+
+
+def rank_types(fit: dict, near: dict, names: list[str]) -> tuple[str, str | None]:
+    """The closest type, always, and a second one when the person leans that way on everything that describes it.
+
+    Fit (the weakest condition) decides. Where fits tie, as when nothing fits in full, `near` does: (average, weakest)
+    of the same conditions scored three times as gradually, so a small change in a number can't make a type vanish.
+    """
+    order = sorted(names, key=lambda k: (-fit[k], -near[k][0], names.index(k)))
+    rest = [k for k in order[1:] if near[k][1] > 0 and near[k][0] >= SECOND_NEAR]
+    return order[0], max(rest, key=lambda k: near[k][0], default=None)
+
+
+def _conditions(m, w):
+    return {
+        "orchestrator": [_fit_ge(m["A"], .6, 1, w), _fit_ge(m["O"], .6, 1, w), _fit_ge(m["X"], 2, 4, w)],
+        "architect": [_fit_ge(m["P"], .6, 1, w), _fit_ge(m["context"], 75, 100, w), _fit_le(m["T"], 4, 10, w)],
+        "reviewer": [_fit_ge(m["O"], .75, 1, w), _fit_le(m["A"], .6, 1, w), _fit_ge(m["RO"], .25, 1, w)],
+        "investigator": [max(_fit_ge(m["Q_turns"], .3, 1, w), _fit_ge(m["Q_tasks"], .4, 1, w))],
+        "pair_programmer": [_fit_ge(m["T"], 6, 10, w), _fit_ge(m["A"], .3, 1, w), _fit_le(m["A"], .6, 1, w), _fit_ge(m["steering"], 55, 100, w)],
+        "delegator": [_fit_ge(m["A"], .6, 1, w), _fit_le(m["T"], 3, 10, w), _fit_ge(m["O"], .35, 1, w), _fit_le(m["O"], .6, 1, w)],
+        "autopilot": [_fit_ge(m["A"], .6, 1, w), _fit_le(m["O_big"], .35, 1, w), 1.0 if m["weak_or_loop"] else 0.0],
     }
+
+
+def archetypes(m):
+    fits = _conditions(m, 0.1)
     fit = {k: round(min(v), 2) for k, v in fits.items()}
-    public = sorted(((f, k) for k, f in fit.items() if k != "autopilot" and f >= 0.5), reverse=True)
-    out = {"fits": fit, "primary": public[0][1] if public else None, "fit": public[0][0] if public else None,
-           "secondary": public[1][1] if len(public) > 1 else None, "fit_2": public[1][0] if len(public) > 1 else None,
+    near = {k: (round(mean(v), 3), round(min(v), 3)) for k, v in _conditions(m, 0.3).items()}
+    first, second = rank_types(fit, near, [k for k in fit if k != "autopilot"])
+    out = {"fits": fit, "near": near, "primary": first, "fit": fit[first],
+           "secondary": second, "fit_2": fit[second] if second else None,
            "autopilot_private": fit["autopilot"] >= 0.5}
     out["pattern"] = PATTERN.get(out["primary"]) if out["primary"] else None
     return out

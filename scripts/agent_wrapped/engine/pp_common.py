@@ -265,6 +265,76 @@ def classify_command(cmd: str, cwd: str | None = None) -> str | None:
     return "other"
 
 
+HEREDOC_BODY_RX = re.compile(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*)\n.*?\n\s*\2\b", re.S)
+INLINE_HEREDOC_RX = re.compile(r"\b(?:python3?|py|node|ruby|perl)\b[^\n;|&]*<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\s*\1\b", re.S)
+INLINE_WRITE_RX = re.compile(r"\.write_(text|bytes)\(|\bopen\([^)\n]*,\s*(mode\s*=\s*)?['\"][wax]|\bwriteFile(Sync)?\(|\bFile\.write\(")
+PATH_LITERAL_RX = re.compile(r"['\"]([^'\"\n]*\w\.[A-Za-z]\w{0,7})['\"]")
+ASSIGN_RX = re.compile(r"(?:^|[\s;&])\$?([A-Za-z_]\w*)\s?=\s?([^\s;&|]+)")
+AUTHOR_RX = re.compile(r"^[({\s]*(cat|echo|printf)\b")
+REDIRECT_RX = re.compile(r"(?<![0-9&>=-])>{1,2}\s*([^\s>&|;()]+)")
+PS_WRITE_RX = re.compile(r"\b(?:Set-Content|Add-Content|Out-File)\b((?:\s+-(?!(?:Literal)?Path\b|FilePath\b)\w+(?:\s+(?!-)\S+)?)*)\s+(?:-(?:LiteralPath|FilePath|Path)\s+)?([^\s-]\S*)", re.I)
+IN_PLACE_RX = re.compile(r"^(sed\s+(\S+\s+)*?(-i|--in-place|-[A-Za-z]*i)|perl\s+-\w*i)", re.I)
+OUTPUT_FILE_RX = re.compile(r"\.(log|out|tmp|pid)$|^/dev/|^nul$", re.I)
+ABSOLUTE_RX = re.compile(r"[A-Za-z]:|[/~]")
+UNKNOWN_FILE = "(file written by a script)"
+
+
+def shell_writes(cmd: str) -> list[str]:
+    """Files a shell command clearly writes: an in-place sed, text sent to a file, a patch, or an inline script that saves one.
+
+    Best effort, and it leans to missing a write over inventing one: a program's own output sent to a file, scratch
+    and internal files, and targets it can't resolve are left out.
+    """
+    if not cmd:
+        return []
+    found: list[str] = []
+    quoted: list[str] = []
+
+    def hide(m):
+        quoted.append(m.group(0)[1:-1])
+        return f"\x01{len(quoted) - 1}\x02"
+    head = QUOTED_RX.sub(hide, HERESTRING_RX.sub("", HEREDOC_BODY_RX.sub(r"\1", cmd)))
+
+    def show(tok):
+        return re.sub(r"\x01(\d+)\x02", lambda m: quoted[int(m.group(1))], tok)
+    names = {m.group(1).lower(): show(m.group(2)) for m in ASSIGN_RX.finditer(head)}
+
+    def real(tok):
+        p = re.sub(r"\$\{?(\w+)\}?", lambda m: names.get(m.group(1).lower(), m.group(0)), show(tok))
+        return re.sub(r"^\$(\{HOME\}|HOME|env:USERPROFILE)", "~", p)
+    folder, before = "", ""
+    for seg in command_segments(head):
+        seg = seg.strip()
+        moved = re.match(r"(?:cd|pushd|Set-Location)\s+(\S+)", seg, re.I)
+        targets: list[str] = []
+        if moved:
+            folder = real(moved.group(1))
+        elif IN_PLACE_RX.match(seg):
+            targets = [t for t in seg.split()[2:] if not t.startswith("-")][-1:]
+        elif re.match(r"(git apply|patch)\b(?!.*--(check|stat|dry-run))", seg):
+            found.append(UNKNOWN_FILE)
+        elif re.match(r"(sudo )?tee\b", seg) and ("<<" in seg or AUTHOR_RX.match(before)):
+            targets = [t for t in seg.split("<<")[0].split()[1:] if not t.startswith("-") and t != "tee"][:1]
+        elif AUTHOR_RX.match(seg):
+            targets = REDIRECT_RX.findall(seg)
+        else:
+            targets = [m.group(2) for m in PS_WRITE_RX.finditer(seg)]
+        for t in targets:
+            p = real(t)
+            whole = p if ABSOLUTE_RX.match(p) else f"{folder}/{p}" if folder else p
+            if not p or "$" in whole or is_scratch(whole + "/") or is_internal(whole) or OUTPUT_FILE_RX.search(p):
+                continue
+            found.append(p)
+        before = seg
+    bodies = [m.group(2) for m in INLINE_HEREDOC_RX.finditer(cmd)] + [m.group(3) for m in INLINE_CODE_RX.finditer(cmd)]
+    for body in bodies:
+        if INLINE_WRITE_RX.search(body):
+            named = [p if ABSOLUTE_RX.match(p) else f"{folder}/{p}" for p in PATH_LITERAL_RX.findall(body)] or [folder + "/"]
+            if not all(is_scratch(p + "/") or is_internal(p) for p in named):
+                found.append(UNKNOWN_FILE)
+    return list(dict.fromkeys(found))
+
+
 def weakens_command(cmd: str, cls: str | None) -> bool:
     """--no-verify, or `|| true` / `|| exit 0` hiding the failure of a test, check or build (not of a grep)."""
     cmd = command_head(cmd)

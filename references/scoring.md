@@ -47,6 +47,8 @@ A task moves up one size when it edits a sensitive path or runs a destructive co
 
 Command classes: **test** (pytest, jest, vitest, go test, cargo test, npm/pnpm/yarn/bun test, mvn/gradle test, rspec, phpunit, dotnet test, playwright test…), **check** (tsc, mypy, pyright, ruff, eslint, flake8, golangci-lint, cargo check/clippy, pre-commit, terraform validate/plan…), **build or run** (build scripts, make, docker build, starting the app, curl to localhost, and browser screenshots, snapshots or console reads through browser tools), **review** (git diff, git show, git log -p), **commit**.
 
+**What counts as an edit.** A change to a project file, however it was made: an edit tool, a shell command that clearly writes a file (in-place `sed`, `cat`/`echo`/`printf` sent to a file, `Set-Content`, `git apply`, an inline Python or Node script that saves one), or a subagent, whose files count on the call that started it. Shell writes are read from the text of the command, so some are missed; a program's own output, scratch and internal files are left out. Such edits, and those of a tool that logs no line counts (Antigravity), have an unknown size: the task is at least C1, Delegation isn't scored when no edit in the task has a known size, and Autonomy leaves lines out when the logs hold none. The line, edit and language counts on the cards still come from edit tools only.
+
 ## 3. Checks a person owns
 
 An **edit batch** is the AI's edits between two human turns. A batch is covered by a check that comes after its last edit and before the task ends.
@@ -110,7 +112,7 @@ Each condition scores 1 when met by a tenth of its range (A, O, P, Q: 1; Context
 | Delegator | A ≥ 0.6, T ≤ 3, 0.35 ≤ O ≤ 0.6 | delegator |
 | Autopilot (private) | A ≥ 0.6, O on C2/C3 < 0.35, a loop of 4+ or a weakened check | autopilot |
 
-Primary = best public fit ≥ 0.5, secondary = next ≥ 0.5; below that the style is "mixed". Autopilot is only ever a private coaching note. Projects with 5+ scored tasks get their own archetype.
+Everyone gets a type. Primary = best fit. Where fits tie, as when nothing fits in full, the conditions are scored again three times as gradually (three tenths of the range either side) and the best average decides. Secondary = the best of the rest on that gradual average, if it is ≥ 0.5 and no condition scores 0. A low fit means the nearest type, not a strong match. In the local report Autopilot is only ever a private coaching note; the Wrapped shows it as the Vibe Coder. Projects with 5+ scored tasks get their own archetype.
 
 ## 8. Tiers
 

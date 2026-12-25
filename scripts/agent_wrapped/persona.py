@@ -1,6 +1,8 @@
-"""Turn Pairprint's archetype fits into the Wrapped type: six public archetypes, Autopilot shown playfully as the
-Vibe Coder, and the Shapeshifter when nothing fits."""
+"""Turn Pairprint's archetype fits into the Wrapped type: a main type for everyone, and a second one when it is close.
+Pairprint's Autopilot is shown playfully as the Vibe Coder."""
 from __future__ import annotations
+
+from .engine.pp_profile import rank_types
 
 PAIRPRINT_TO_TYPE = {"orchestrator": "orchestrator", "architect": "architect", "reviewer": "reviewer",
                      "investigator": "investigator", "pair_programmer": "pair_programmer", "delegator": "delegator",
@@ -20,18 +22,7 @@ def pick_type(detail: dict, prompts: int, tasks: int, basis: str) -> dict:
     measures = {"autonomy": _r(m.get("A")), "checked": _r(m.get("O")), "planned": _r(m.get("P")),
                 "questions": _r(m.get("Q_turns")), "turns_per_task": _r(m.get("T"), 1),
                 "orchestration": int(m.get("X") or 0)}
-    base = {"basis": basis, "measures": measures}
-    if prompts < MIN_PROMPTS or tasks < MIN_TASKS:
-        return {"primary": "shapeshifter", "fit": None, "secondary": None, "fit_2": None, **base, "thin": True}
-    public = sorted(((f, k) for k, f in fits.items() if k != "autopilot" and f >= 0.5), reverse=True)
-    auto = fits.get("autopilot", 0.0)
-    ranked = list(public)
-    if auto >= 0.5:
-        ranked.append((auto, "autopilot"))
-        ranked.sort(reverse=True)
-    if not ranked:
-        return {"primary": "shapeshifter", "fit": None, "secondary": None, "fit_2": None, **base, "thin": False}
-    (f1, k1), rest = ranked[0], ranked[1:]
-    second = rest[0] if rest else None
-    return {"primary": PAIRPRINT_TO_TYPE[k1], "fit": _r(f1), "secondary": PAIRPRINT_TO_TYPE[second[1]] if second else None,
-            "fit_2": _r(second[0]) if second else None, **base, "thin": False}
+    first, second = rank_types(fits, arch["near"], list(PAIRPRINT_TO_TYPE))
+    return {"primary": PAIRPRINT_TO_TYPE[first], "fit": _r(fits[first]),
+            "secondary": PAIRPRINT_TO_TYPE[second] if second else None, "fit_2": _r(fits[second]) if second else None,
+            "basis": basis, "measures": measures, "thin": prompts < MIN_PROMPTS or tasks < MIN_TASKS}

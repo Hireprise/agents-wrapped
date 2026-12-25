@@ -46,18 +46,29 @@ def segment(session: dict, labels: dict) -> list[dict]:
 
 
 def _is_edit(ev) -> bool:
-    return (ev.get("k") == "tool" and ev.get("name") in EDIT_TOOLS and not ev.get("rejected") and not ev.get("err")
-            and not ev.get("scratch") and (ev.get("add", 0) + ev.get("rem", 0)) > 0)
+    """A change to a project file, whichever way it was made: an edit tool, a shell command or a subagent."""
+    if ev.get("k") != "tool" or ev.get("rejected") or ev.get("err"):
+        return False
+    if ev.get("writes"):
+        return True
+    return (ev.get("name") in EDIT_TOOLS and not ev.get("scratch")
+            and ((ev.get("add", 0) + ev.get("rem", 0)) > 0 or bool(ev.get("edit_no_lines"))))
+
+
+def _unsized(ev) -> bool:
+    """An edit whose line count the log doesn't hold; unknown is not zero."""
+    return not (ev.get("add", 0) + ev.get("rem", 0))
 
 
 def _files(ev):
-    return [f for f in (ev.get("files") or [ev.get("file")]) if f] or [""]
+    return ev.get("writes") or [f for f in (ev.get("files") or [ev.get("file")]) if f] or [""]
 
 
-def _size(lines: int, nfiles: int, has_edits: bool, bump: bool) -> str:
+def _size(lines: int, nfiles: int, has_edits: bool, bump: bool, unsized: bool = False) -> str:
     if not has_edits:
         return "Q"
-    if nfiles <= 1 and lines <= 20:
+    # with some lines unknown, a task is small at least: it can't be called trivial
+    if not unsized and nfiles <= 1 and lines <= 20:
         size = "C0"
     elif nfiles <= 3 and lines <= 150:
         size = "C1"
@@ -97,7 +108,8 @@ def analyse(task: dict, labels: dict) -> dict:
     files = sorted({f for ev in edits for f in _files(ev) if f})
     destructive = [ev for ev in evs if ev.get("k") == "tool" and ev.get("cls") == "destructive" and not ev.get("rejected")]
     sensitive_edits = [ev for ev in edits if ev.get("sensitive")]
-    size = _size(lines, len(files), bool(edits), bool(sensitive_edits or destructive))
+    size = _size(lines, len(files), bool(edits), bool(sensitive_edits or destructive),
+                 any(_unsized(ev) for ev in edits))
     first_edit_pos = pos[id(edits[0])] if edits else len(evs)
     standing = bool(s.get("standing_checks")) or any(ev.get("k") == "hook" for ev in evs)
 
@@ -120,6 +132,8 @@ def analyse(task: dict, labels: dict) -> dict:
                 checks.append((sg["pos"], 1.0, "review", "reviewed the output"))
         for ev in sg["evs"]:
             p, k = pos[id(ev)], ev.get("k")
+            if k == "tool" and ev.get("writes"):
+                p += 0.5  # "edit the file; run the tests" in one command: the check comes after its own edit
             if k == "tool":
                 if ev.get("rejected"):
                     checks.append((p, 1.0, "review", "rejected a tool call"))
@@ -155,6 +169,7 @@ def analyse(task: dict, labels: dict) -> dict:
     out["tool_calls"] = len(w_tools)
     out["decided_person"] = sum(1 for ev in w_tools if ev.get("by") == "person")
     out["decided_settings"] = sum(1 for ev in w_tools if ev.get("by") == "settings")
+    out["unsized"] = any(_unsized(ev) for ev in edits)
     out["parallel"] = any(ev.get("parallel") for ev in w_tools)
     out["skills"] = [ev.get("skill") for ev in w_tools if ev.get("skill")]
     out["covered_batches"] = sum(1 for b in batches if b["credit"] > 0)
@@ -273,7 +288,8 @@ def analyse(task: dict, labels: dict) -> dict:
             sc = 3
         else:
             sc = 2
-        out["scores"]["delegation"] = sc
+        if not all(_unsized(ev) for ev in edits):
+            out["scores"]["delegation"] = sc
         out["unreviewed_span"] = worst
         out["allowed_span"] = allowed
         out["uncovered_risky"] = list(dict.fromkeys(uncovered))[:5]

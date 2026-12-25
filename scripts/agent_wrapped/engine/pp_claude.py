@@ -10,7 +10,7 @@ from collections import Counter
 
 from .pp_common import (BUILTIN_COMMANDS, EDIT_TOOLS, INSTRUCTION_FILE_RX, PARALLEL_TOOLS, SHELL_TOOLS,
                        UI_CHECK_TOOL_RX, classify_command, clip, is_internal, is_scratch, is_sensitive, parse_ts,
-                       patch_counts, runs, weakens, weakens_command)
+                       patch_counts, runs, shell_writes, weakens, weakens_command)
 
 INJECT_RX = re.compile(r"<(system-reminder|browser_instruction|ide_selection|ide_opened_file|ide_diagnostics|user-prompt-submit-hook|local-command-caveat|command-message|command-name|command-args|local-command-stdout)>.*?</\1>", re.S)
 CMD_NAME_RX = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>")
@@ -160,6 +160,7 @@ def _tool_event(t, block, cwd):
         cmd = str(inp.get("command") or "")
         ev["cmd"] = clip(cmd, 300)
         ev["cls"] = classify_command(cmd, cwd)
+        ev["writes"] = shell_writes(cmd)
         if weakens_command(cmd, ev["cls"]):
             ev["weaken"] = True
     elif name in EDIT_TOOLS:
@@ -522,7 +523,24 @@ def read_all(root: str, cutoff: float | None, project_filter: str | None = None)
     for s in sessions:
         s["duplicate"] = seen_ids[s["id"]] > 1
     drop_agent_written_own_edits(sessions, sub_edits)
+    credit_subagent_edits(sessions, sub_edits)
     return sessions
+
+
+def credit_subagent_edits(sessions: list[dict], sub_edits: list[tuple[float, str, str]]) -> None:
+    """Put each file a subagent edited on the call that started it, so the task it worked for counts as a change."""
+    calls: dict[str, list[dict]] = {}
+    for s in sessions:
+        calls.setdefault("sub:" + s["id"], []).extend(
+            ev for ev in s["events"] if ev.get("k") == "tool" and ev.get("name") in PARALLEL_TOOLS and ev.get("t") and not ev.get("rejected"))
+    for ts, path, who in sub_edits:
+        if is_scratch(path) or is_internal(path):
+            continue
+        started = [ev for ev in calls.get(who, []) if ev["t"] <= ts]
+        if started:
+            files = max(started, key=lambda ev: ev["t"]).setdefault("writes", [])
+            if path not in files:
+                files.append(path)
 
 
 def _norm(p: str) -> str:

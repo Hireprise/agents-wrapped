@@ -292,7 +292,7 @@ def render_md(card, detail, world, stack):
     out = ["# AI coding profile (self-reported)", "",
            f"{w['sessions']} sessions on {w['days']} days, {w['from']} to {w['to']}; {w['tasks']} tasks from {w['human_turns']} typed prompts. Tools: {', '.join(w['tools'])}.", "",
            f"- **Level:** {('L' + str(lv['value']) + ' ' + lv['name']) if lv['value'] else 'not enough evidence'} ({lv['basis']}){(' — ' + lv['note']) if lv.get('note') else ''}",
-           f"- **Archetype:** {ARCH_LABEL.get(arch['primary'], 'mixed style')}" + (f" (fit {arch['fit']:.2f}" + (f"; then {ARCH_LABEL[arch['secondary']]} {arch['fit_2']:.2f}" if arch.get('secondary') else "") + ")" if arch['primary'] else ""),
+           f"- **Archetype:** {ARCH_LABEL.get(arch['primary'], 'mixed style')}" + (f" (fit {arch['fit']:.2f}" + (f"; then {ARCH_LABEL[arch['secondary']]}" if arch.get('secondary') else "") + ")" if arch['primary'] else ""),
            "- **Sub-skills (0–4):** " + ", ".join(f"{k} {'—' if v is None else v}" for k, v in card["subskills"].items()),
            f"- **Integrity confidence:** {card['integrity']['confidence']}" + (f" ({'; '.join(card['integrity']['reasons'])})" if card['integrity']['reasons'] else ""),
            f"- **Labels:** {card['labels'].get('model', 0)} model, {card['labels'].get('pattern', 0)} pattern ({_pct(card['labels'].get('model_share_in_tasks'))} model coverage in scored tasks)",

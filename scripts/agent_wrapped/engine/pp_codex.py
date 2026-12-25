@@ -11,7 +11,7 @@ import zlib
 from collections import Counter
 
 from .pp_claude import ABSOLUTELY_RIGHT_RX, instruction_file, standing_check_files
-from .pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_sensitive, parse_ts, weakens,
+from .pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_sensitive, parse_ts, shell_writes, weakens,
                        weakens_command)
 
 INJECTED = ("<user_instructions>", "<environment_context>", "# AGENTS.md instructions", "<turn_aborted>")
@@ -285,6 +285,7 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
                 if cmd:
                     ev["cmd"] = clip(cmd, 300)
                     ev["cls"] = classify_command(cmd, cwd)
+                    ev["writes"] = shell_writes(cmd)
                     ev["sandbox"] = sandboxed
                     if weakens_command(cmd, ev["cls"]):
                         ev["weaken"] = True
