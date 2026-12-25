@@ -10,7 +10,7 @@ from . import __version__, quotes
 from .allowlists import ALLOW, MODEL_SLUG_RX, OPENERS, TYPES, model_label
 from .engine.pp_common import DIMENSIONS, SUBSKILLS
 from .scan import LABELS
-from .stats import agent_block, badges, clock_and_streaks, collect, coverage, months, prompts_of, year_times
+from .stats import activity, agent_block, badges, clock_and_streaks, collect, months, prompts_of, totals, year_times
 
 SCHEMA = "agent-wrapped.v1"
 MAX_BYTES = 16 * 1024
@@ -36,6 +36,8 @@ def build(scan_result: dict, chosen: list[str], labels: dict, card: dict, detail
           persona: dict, display_name: str | None = None, fluency: dict | None = None) -> dict:
     w = scan_result["window"]
     got = {a: scan_result["agents"][a] for a in chosen if a in scan_result["agents"]}
+    # An installed agent nobody has typed into this year isn't one of theirs, unless its log can't rule that out.
+    got = {a: g for a, g in got.items() if g["sessions"] or g["year_times"] or g.get("year_partial")} or got
     sessions = [s for a in got for s in got[a]["sessions"]]
     recent_from = w["recent_from"]
     partial = {a for a in got if got[a].get("year_partial")}
@@ -52,7 +54,7 @@ def build(scan_result: dict, chosen: list[str], labels: dict, card: dict, detail
     work = [t for t in tasks if t["size"] in ("C1", "C2", "C3")]
     year_from = min(recent_from, datetime.fromtimestamp(times[0]).date()) if times else recent_from
     year_from = max(year_from, date(w["year"], 1, 1))
-    agents = [agent_block(a, got[a]["sessions"], got[a]["year"], coverage(counted[a], a in partial, w)) for a in got]
+    agents = [agent_block(a, got[a], w) for a in got]
     payload = {
         "schema": SCHEMA,
         "client": {"version": __version__, "platform": _platform()},
@@ -81,6 +83,9 @@ def build(scan_result: dict, chosen: list[str], labels: dict, card: dict, detail
                       "days": card["window"]["days"], "tasks": card["window"]["tasks"]},
         "fluency": fluency,
         "quotes": quotes.load_approved(),
+        # The cards above that only count things reach back past the last 30 days where the logs do.
+        "totals": totals([s for a in got for s in got[a]["whole"]], labels, got, w),
+        "activity": activity(got, w),
     }
     payload["badges"] = badges(payload)
     if payload["checks"]["checked_share"] is not None:
@@ -124,11 +129,81 @@ def _keys(obj, keys, where, problems):
     return True
 
 
+def _counts(obj, where: str, bad: list[str]) -> None:
+    """Every number in a block of counts is a whole number in range; its few words are checked beside this."""
+    for k, v in obj.items():
+        if isinstance(v, dict):
+            _counts(v, f"{where}.{k}", bad)
+        elif isinstance(v, list):
+            for item in v:
+                _counts(item if isinstance(item, dict) else {"": item}, f"{where}.{k}", bad)
+        elif not (v is None or isinstance(v, (bool, str)) or _int(v)):
+            bad.append(f"{where}.{k}")
+
+
+TOTALS_KEYS = ["from", "to", "at_least", "prompts", "active_days", "models", "tokens", "code", "sessions", "languages", "toolbelt",
+               "redirects", "fun"]
+ACTIVITY_KEYS = ["from", "to", "prompts", "active_days", "longest_streak", "months", "busiest_day", "first_prompt", "at_least"]
+
+
+def _span(obj) -> bool:
+    return _date(obj.get("from")) and _date(obj.get("to")) and obj["from"] <= obj["to"]
+
+
+def _check_counted(c: dict, where: str, bad: list[str]) -> None:
+    """The blocks the totals repeat from the last 30 days: names from fixed lists only."""
+    if len(c["models"]) > 8 or any(not MODEL_SLUG_RX.match(m["model"]) or not _int(m["replies"]) for m in c["models"]):
+        bad.append(f"{where}models")
+    if any(v is not None and not _int(v) for v in c["tokens"].values()):
+        bad.append(f"{where}tokens")
+    if any(l["language"] not in ALLOW["languages"] for l in c["languages"]) or len(c["languages"]) > 10:
+        bad.append(f"{where}languages")
+    if any(x["command"] not in ALLOW["commands"] for x in c["toolbelt"]["commands"]) or len(c["toolbelt"]["commands"]) > 8:
+        bad.append(f"{where}toolbelt.commands")
+    if any(x["tool"] not in ALLOW["tools"] for x in c["toolbelt"]["tools"]) or len(c["toolbelt"]["tools"]) > 8:
+        bad.append(f"{where}toolbelt.tools")
+    f = c["fun"]
+    if f["opener"] is not None and f["opener"]["word"] not in OPENERS:
+        bad.append(f"{where}fun.opener")
+    if f["shortest_prompt"] is not None and f["shortest_prompt"]["word"] not in (None, *OPENERS):
+        bad.append(f"{where}fun.shortest_prompt")
+
+
+def _check_history(p: dict, bad: list[str]) -> None:
+    """What reaches back past the last 30 days: each agent's conversations and tokens, the totals and the active days."""
+    for a in p["agents"]:
+        c, u = a.get("conversations"), a.get("usage")
+        if c is not None and not (_keys(c, ["from", "to", "partial"], "agents[].conversations", bad) and _span(c) and isinstance(c["partial"], bool)):
+            bad.append("agents[].conversations")
+        if u is not None and not (_keys(u, ["from", "to", "total", "models", "source"], "agents[].usage", bad) and _span(u)
+                                  and _int(u["total"]) and u["source"] in ("stats", "logs") and len(u["models"]) <= 8
+                                  and all(set(m) == {"model", "tokens"} and MODEL_SLUG_RX.match(m["model"]) and _int(m["tokens"]) for m in u["models"])):
+            bad.append("agents[].usage")
+    t, act = p["totals"], p["activity"]
+    if t is not None and _keys(t, TOTALS_KEYS, "totals", bad):
+        if not _span(t) or not isinstance(t["at_least"], bool):
+            bad.append("totals")
+        _check_counted(t, "totals.", bad)
+        _counts({k: t[k] for k in TOTALS_KEYS[3:]}, "totals", bad)
+    if act is not None and _keys(act, ACTIVITY_KEYS, "activity", bad):
+        if not (_span(act) and isinstance(act["at_least"], bool) and _date(act["busiest_day"]["date"]) and _date(act["first_prompt"]["date"])
+                and len(act["months"]) == 12):
+            bad.append("activity")
+        _counts({k: act[k] for k in ACTIVITY_KEYS[2:]}, "activity", bad)
+
+
+def from_older_build(p: dict) -> bool:
+    """A payload.json that an earlier version of this skill left behind: it lacks fields the server now gets."""
+    return isinstance(p, dict) and (not {"totals", "activity"} <= set(p) or any(not {"conversations", "usage"} <= set(a) for a in p.get("agents") or []))
+
+
 def validate(p: dict) -> list[str]:
     bad: list[str] = []
+    if from_older_build(p):
+        return ["This build was made by an older Agent Wrapped. Run build again."]
     top = ["schema", "client", "display_name", "generated_at", "year", "tz_offset_minutes", "windows", "agents", "months", "type",
            "badges", "models", "tokens", "code", "clock", "streaks", "sessions", "languages", "toolbelt", "redirects", "fun",
-           "checks", "integrity", "fluency", "quotes"]
+           "checks", "integrity", "fluency", "quotes", "totals", "activity"]
     if not _keys(p, top, "payload", bad):
         return bad
     if p["schema"] != SCHEMA:
@@ -151,7 +226,7 @@ def validate(p: dict) -> list[str]:
         if c is not None and not (isinstance(c, dict) and set(c) == {"from", "to", "partial"} and _date(c["from"]) and _date(c["to"])
                                   and c["from"] <= c["to"] and isinstance(c["partial"], bool)):
             bad.append("agents[].coverage")
-    if not 1 <= len(p["agents"]) <= 5:
+    if not 1 <= len(p["agents"]) <= len(ALLOW["agents"]):
         bad.append("agents")
     if len(p["months"]) != 12 or any(m is not None and not _int(m) for m in p["months"]):
         bad.append("months")
@@ -160,21 +235,8 @@ def validate(p: dict) -> list[str]:
         bad.append("type")
     if any(b not in TYPES["badges"] or b == "token_whale" for b in p["badges"]):
         bad.append("badges")
-    if len(p["models"]) > 8 or any(not MODEL_SLUG_RX.match(m["model"]) or not _int(m["replies"]) for m in p["models"]):
-        bad.append("models")
-    if any(v is not None and not _int(v) for v in p["tokens"].values()):
-        bad.append("tokens")
-    if any(l["language"] not in ALLOW["languages"] for l in p["languages"]) or len(p["languages"]) > 10:
-        bad.append("languages")
-    if any(c["command"] not in ALLOW["commands"] for c in p["toolbelt"]["commands"]) or len(p["toolbelt"]["commands"]) > 8:
-        bad.append("toolbelt.commands")
-    if any(c["tool"] not in ALLOW["tools"] for c in p["toolbelt"]["tools"]) or len(p["toolbelt"]["tools"]) > 8:
-        bad.append("toolbelt.tools")
-    f = p["fun"]
-    if f["opener"] is not None and f["opener"]["word"] not in OPENERS:
-        bad.append("fun.opener")
-    if f["shortest_prompt"] is not None and f["shortest_prompt"]["word"] not in (None, *OPENERS):
-        bad.append("fun.shortest_prompt")
+    _check_counted(p, "", bad)
+    _check_history(p, bad)
     if len(p["clock"]["hours"]) != 24 or len(p["clock"]["weekdays"]) != 7 or sum(p["clock"]["hours"]) != sum(p["clock"]["weekdays"]):
         bad.append("clock")
     if not _share(p["checks"]["checked_share"]) or not _share(p["integrity"]["confidence"]):
@@ -211,20 +273,47 @@ def _day(iso: str) -> str:
     return f"{d.day} {d.strftime('%b %Y')}"
 
 
-def _covers(a: dict, days: int) -> str:
+def _covers(a: dict, p: dict) -> str:
     """The part of the year an agent counts for: "the last 30 days only" or "3 Jan 2026 to 1 Jun 2026"."""
-    c = a["coverage"]
-    if c["partial"]:
-        return f"the last {days} days only"
+    c, recent = a["coverage"], p["windows"]["recent"]
+    if c["partial"] and c["from"] == recent["from"]:
+        return f"the last {recent['days']} days only"
     return _day(c["from"]) if c["from"] == c["to"] else f"{_day(c['from'])} to {_day(c['to'])}"
 
 
 def coverage_note(p: dict) -> str | None:
-    """With two or more agents, which part of the year each one's prompts cover, earliest first."""
+    """With two or more agents, which part of the year each one was used in, earliest first."""
     covered = sorted((a for a in p["agents"] if a.get("coverage")), key=lambda a: a["coverage"]["from"])
     if len(covered) < 2:
         return None
-    return "The year cards count " + "; ".join(f"{LABELS[a['agent']]}: {_covers(a, p['windows']['recent']['days'])}" for a in covered) + "."
+    return "The page counts " + "; ".join(f"{LABELS[a['agent']]}: {_covers(a, p)}" for a in covered) + "."
+
+
+def history_notes(p: dict) -> list[str]:
+    """What the logs no longer hold, and which counts reach further back all the same. The page says the same."""
+    recent, out = p["windows"]["recent"], []
+    for a in p["agents"]:
+        c, u, seen = a["conversations"], a["usage"], a["coverage"]
+        if not c or not c["partial"]:
+            continue
+        name = LABELS[a["agent"]]
+        if a["agent"] != "claude-code":
+            out.append(f"Some of {name}'s older conversations are missing, so its counts are a minimum.")
+            continue
+        if (date.fromisoformat(recent["from"]) - date.fromisoformat(c["from"])).days > 31:
+            out.append(f"{name} deletes older conversations. Those still here go back to {_day(c['from'])}, so its hours, lines and small counts are a minimum.")
+        else:
+            how = "mostly" if c["from"] < recent["from"] else "only"
+            out.append(f"{name} deletes older conversations, so its hours, lines and small counts are {how} from the last {recent['days']} days.")
+        longer = [(what, _day(x["from"])) for what, x in (("tokens and models", u if u and u["source"] == "stats" else None), ("active days", seen))
+                  if x and x["from"] < recent["from"]]
+        if longer:
+            out.append("Its " + " and its ".join(f"{what} {'go back ' if i == 0 else ''}to {since}" for i, (what, since) in enumerate(longer)) + ".")
+        if not u or u["source"] != "stats":
+            out.append(f"{name} saves older token counts only when you open the Stats tab in /usage, and there were none it could use.")
+        else:
+            out.append(f"The older token counts are {name}'s own, and versions before 2.1.354 could save them too high.")
+    return out
 
 
 def preview(p: dict) -> str:
@@ -233,8 +322,19 @@ def preview(p: dict) -> str:
     size = len(json.dumps(p, ensure_ascii=False).encode())
     t = p["type"]
     lines = [f"This is everything Agent Wrapped sends (payload.json, {size / 1024:.1f} KB).", ""]
-    lines.append(f"- Windows: {_day(w['recent']['from'])} to {_day(w['recent']['to'])} for most cards; "
+    lines.append(f"- Windows: {_day(w['recent']['from'])} to {_day(w['recent']['to'])} for your type and how you work; "
                  f"{_day(w['year']['from'])} to {_day(w['year']['to'])} for the year cards.")
+    act, tot = p.get("activity"), p.get("totals")
+    if act:
+        more = "at least " if act["at_least"] else ""
+        lines.append(f"- Active days, {_day(act['from'])} to {_day(act['to'])}: {more}{_n(act['active_days'])}, with {_n(act['prompts'])} prompts, a longest "
+                     f"streak of {act['longest_streak']} days and how many days in each month.")
+    if tot:
+        more = "at least " if tot["at_least"] else ""
+        cd, se, tf = tot["code"], tot["sessions"], tot["fun"]
+        lines.append(f"- Every conversation still on this computer, {_day(tot['from'])} to {_day(tot['to'])}: {more}{se['active_minutes'] // 60:,} hours with an agent at "
+                     f"work, {_n(cd['lines_added'])} lines added in {_n(cd['files_touched'])} files, {_n(tf['please'])} pleases, and the same other counts as "
+                     "the last 30 days below.")
     for a in p["agents"]:
         surf = ", ".join(f"{ALLOW['surfaces'][k]} {v}" for k, v in a["surfaces"].items() if v)
         lines.append(f"- {LABELS[a['agent']]}: {_n(a['recent']['sessions'])} sessions and {_n(a['recent']['prompts'])} prompts "
@@ -247,7 +347,10 @@ def preview(p: dict) -> str:
         if extra:
             lines.append(f"  Year: {', '.join(extra)}.")
         if a.get("coverage"):
-            lines.append(f"  Counted on the year cards: {_covers(a, w['recent']['days'])}.")
+            lines.append(f"  Counted: {_covers(a, p)}.")
+        if a.get("usage"):
+            u = a["usage"]
+            lines.append(f"  Tokens since {_day(u['from'])}: {_big(u['total'])} (" + ", ".join(f"{model_label(m['model'])} {_big(m['tokens'])}" for m in u["models"]) + ").")
     sec = f", with a streak of {TYPES['types'][t['secondary']]['name']}" if t["secondary"] else ""
     lines.append(f"- Your type: {TYPES['types'][t['primary']]['name']}{sec} (read from {t['basis']}).")
     if p["badges"]:

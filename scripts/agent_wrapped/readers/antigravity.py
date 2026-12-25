@@ -11,8 +11,8 @@ import os
 import re
 import zlib
 
-from ..engine.pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_scratch, is_sensitive,
-                                parse_ts, weakens_command)
+from ..engine.pp_common import (INSTRUCTION_FILE_RX, MALFORMED, classify_command, clip, is_internal, is_scratch,
+                                is_sensitive, parse_ts, weakens_command)
 from ..engine.pp_edits import note_shell_writes
 
 REQUEST_RX = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
@@ -82,7 +82,7 @@ def read_session(path: str, cid: str, cutoff: float | None) -> dict | None:
             continue
         if r.get("content"):
             last_agent, last_agent_t = str(r["content"]), t
-        for tc in r.get("tool_calls") or []:
+        for tc in r["tool_calls"] if isinstance(r.get("tool_calls"), list) else []:
             if not isinstance(tc, dict):
                 continue
             name = str(tc.get("name") or "")
@@ -111,7 +111,7 @@ def read_session(path: str, cid: str, cutoff: float | None) -> dict | None:
 
 def read_all(cutoff: float | None, year_start: float | None = None) -> dict:
     base = root()
-    out = {"found": bool(base), "sessions": [], "year_times": [], "year_sessions": 0, "earliest": None}
+    out = {"found": bool(base), "sessions": [], "whole": [], "year_times": [], "year_sessions": 0, "earliest": None}
     if not base:
         return out
     brain = os.path.join(base, "brain")
@@ -125,11 +125,15 @@ def read_all(cutoff: float | None, year_start: float | None = None) -> dict:
                 continue
         except OSError:
             continue
-        whole = read_session(p, cid, year_start)
+        try:
+            whole = read_session(p, cid, year_start)
+        except MALFORMED:
+            continue  # a row of an unexpected shape
         if not whole:
             continue
         times = [ev["t"] for ev in whole["events"] if ev.get("k") == "human" and ev.get("t")]
         if times:
+            out["whole"].append(whole)
             out["year_times"] += times
             year_sessions += 1
             out["earliest"] = min(times) if out["earliest"] is None else min(out["earliest"], min(times))

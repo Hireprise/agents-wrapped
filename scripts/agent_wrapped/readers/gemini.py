@@ -10,8 +10,8 @@ import os
 import re
 import zlib
 
-from ..engine.pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_scratch, is_sensitive,
-                                parse_ts, runs, weakens_command)
+from ..engine.pp_common import (INSTRUCTION_FILE_RX, MALFORMED, classify_command, clip, count, is_internal, is_scratch,
+                                is_sensitive, parse_ts, runs, weakens_command)
 from ..engine.pp_edits import line_change, note_shell_writes
 
 IGNORED_PREFIXES = ("/", "?", "<session_context>", "<hook_context>")
@@ -136,14 +136,14 @@ def _tool_event(tc: dict, t, cwd: str) -> dict:
         path = str(args.get("file_path") or args.get("absolute_path") or "")
         rd = tc.get("resultDisplay") if isinstance(tc.get("resultDisplay"), dict) else {}
         stat = rd.get("diffStat") if isinstance(rd.get("diffStat"), dict) else {}
-        add, rem = int(stat.get("model_added_lines") or 0), int(stat.get("model_removed_lines") or 0)
+        add, rem = count(stat.get("model_added_lines")), count(stat.get("model_removed_lines"))
         if not stat:
             add, rem, _, _ = line_change(str(args.get("old_string") or ""), str(args.get("content") or args.get("new_string") or ""))
         ev.update({"name": "Write" if name == "write_file" else "Edit", "file": path, "add": add, "rem": rem,
                    "edit_no_lines": not stat and not (add or rem),
                    "scratch": is_internal(path) or is_scratch(path), "sensitive": is_sensitive(path),
                    "instr": bool(INSTRUCTION_FILE_RX.search(path))})
-        if int(stat.get("user_added_lines") or 0) + int(stat.get("user_removed_lines") or 0):
+        if count(stat.get("user_added_lines")) + count(stat.get("user_removed_lines")):
             ev["user_mod"] = True
     elif name == "invoke_agent":
         ev.update({"name": "Agent", "parallel": True})
@@ -152,26 +152,26 @@ def _tool_event(tc: dict, t, cwd: str) -> dict:
     return ev
 
 
-def _replies(msgs: list[dict], cutoff: float | None) -> dict:
+def _replies(msgs: list[dict], cutoff: float | None, end: float | None = None) -> dict:
     models: dict[str, int] = {}
     tok = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     for m in msgs:
         if m.get("type") != "gemini":
             continue
         t = parse_ts(m.get("timestamp"))
-        if cutoff and t and t < cutoff:
+        if t and ((cutoff and t < cutoff) or (end and t >= end)):
             continue
         if m.get("model"):
-            models[m["model"]] = models.get(m["model"], 0) + 1
+            models[str(m["model"])] = models.get(str(m["model"]), 0) + 1
         k = m.get("tokens") if isinstance(m.get("tokens"), dict) else {}
-        cached = int(k.get("cached") or 0)
-        tok["input"] += max(0, int(k.get("input") or 0) - cached)
+        cached = count(k.get("cached"))
+        tok["input"] += max(0, count(k.get("input")) - cached)
         tok["cache_read"] += cached
-        tok["output"] += int(k.get("output") or 0) + int(k.get("thoughts") or 0)
+        tok["output"] += count(k.get("output")) + count(k.get("thoughts"))
     return {"models": models, "tokens": tok}
 
 
-def read_session(path: str, cutoff: float | None) -> dict | None:
+def read_session(path: str, cutoff: float | None, end: float | None = None) -> dict | None:
     conv = load_conversation(path)
     if not conv or conv.get("kind") == "subagent":
         return None
@@ -185,7 +185,7 @@ def read_session(path: str, cutoff: float | None) -> dict | None:
     last_agent, last_agent_t = "", None
     for i, m in enumerate(conv["messages"]):
         t = parse_ts(m.get("timestamp"))
-        if cutoff and t is not None and t < cutoff:
+        if t is not None and ((cutoff and t < cutoff) or (end and t >= end)):
             continue
         typ = m.get("type")
         if typ == "user":
@@ -209,7 +209,7 @@ def read_session(path: str, cutoff: float | None) -> dict | None:
             for tc in m.get("toolCalls") or []:
                 if isinstance(tc, dict):
                     s["events"].append(_tool_event(tc, t, cwd))
-    s["replies"] = _replies(conv["messages"], cutoff)
+    s["replies"] = _replies(conv["messages"], cutoff, end)
     sub_dir = os.path.join(chats, sid)
     subs = {"models": {}, "tokens": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}}
     spans = []
@@ -220,13 +220,13 @@ def read_session(path: str, cutoff: float | None) -> dict | None:
             sc = load_conversation(os.path.join(sub_dir, f))
             if not sc:
                 continue
-            r = _replies(sc["messages"], cutoff)
+            r = _replies(sc["messages"], cutoff, end)
             for k, v in r["models"].items():
                 subs["models"][k] = subs["models"].get(k, 0) + v
             for k, v in r["tokens"].items():
                 subs["tokens"][k] += v
             ts = [parse_ts(m.get("timestamp")) for m in sc["messages"]]
-            ts = [x for x in ts if x and not (cutoff and x < cutoff)]
+            ts = [x for x in ts if x and not (cutoff and x < cutoff) and not (end and x >= end)]
             if ts:
                 spans += runs(ts)
                 s["subagent_starts"].append(min(ts))
@@ -238,9 +238,10 @@ def read_session(path: str, cutoff: float | None) -> dict | None:
     return s
 
 
-def read_all(cutoff: float | None, year_start: float | None = None) -> dict:
-    """{found, sessions (from cutoff), year_times (prompt times from year_start, from logs.json), earliest}."""
-    out = {"found": False, "sessions": [], "year_times": [], "year_sessions": 0, "earliest": None}
+def read_all(cutoff: float | None, year_start: float | None = None, end: float | None = None) -> dict:
+    """{found, sessions (from cutoff), whole (the same chats from year_start), year_times (prompt times from year_start,
+    from logs.json), earliest}."""
+    out = {"found": False, "sessions": [], "whole": [], "year_times": [], "year_sessions": 0, "earliest": None}
     year_sessions = set()
     for root in roots():
         out["found"] = True
@@ -256,13 +257,16 @@ def read_all(cutoff: float | None, year_start: float | None = None) -> dict:
                     if f.endswith(".json") and os.path.isfile(p + "l"):
                         continue
                     try:
-                        if cutoff and os.path.getmtime(p) < cutoff:
-                            continue
+                        changed = os.path.getmtime(p)
                     except OSError:
                         continue
-                    s = read_session(p, cutoff)
-                    if s and any(ev.get("k") == "human" for ev in s["events"]):
-                        out["sessions"].append(s)
+                    for name, start in (("sessions", cutoff), ("whole", year_start)):
+                        try:
+                            s = None if start and changed < start else read_session(p, start, end)
+                        except MALFORMED:
+                            s = None  # a row of an unexpected shape
+                        if s and any(ev.get("k") == "human" for ev in s["events"]):
+                            out[name].append(s)
             logs = os.path.join(pdir, "logs.json")
             if os.path.isfile(logs):
                 try:
@@ -280,7 +284,7 @@ def read_all(cutoff: float | None, year_start: float | None = None) -> dict:
                     out["earliest"] = t if out["earliest"] is None else min(out["earliest"], t)
                     if not year_start or t >= year_start:
                         out["year_times"].append(t)
-                        year_sessions.add(r.get("sessionId"))
+                        year_sessions.add(str(r.get("sessionId")))
     out["year_times"].sort()
     out["year_sessions"] = len(year_sessions)
     return out

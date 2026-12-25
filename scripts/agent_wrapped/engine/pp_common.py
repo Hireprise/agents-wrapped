@@ -95,7 +95,22 @@ def r_half_up(x: float) -> int:
     return int(math.floor(x + 0.5))
 
 
+# What reading a row of an unexpected shape can raise.
+MALFORMED = (ValueError, TypeError, AttributeError, KeyError, OverflowError)
+
+
+def count(v) -> int:
+    """A count from a log, such as tokens or lines, or 0 for anything that can't be one."""
+    return int(v) if isinstance(v, (int, float)) and 0 <= v < 1e15 else 0
+
+
 def parse_ts(s) -> float | None:
+    """Seconds since 1970, or None for anything that isn't a time before 2100: a broken row must not stop a build."""
+    t = _seconds(s)
+    return t if t is not None and 0 <= t < 4_102_444_800 else None
+
+
+def _seconds(s) -> float | None:
     if s is None:
         return None
     if isinstance(s, (int, float)):
@@ -106,7 +121,7 @@ def parse_ts(s) -> float | None:
         if d.tzinfo is None:
             d = d.replace(tzinfo=timezone.utc)
         return d.timestamp()
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 

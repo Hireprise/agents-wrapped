@@ -27,7 +27,7 @@ import webbrowser
 from . import __version__, api, facts, habits, history, pipeline, quotes, scan, store
 from .engine import pp_labels
 from .engine.pp_common import read_json, write_json
-from .payload import coverage_note, preview, validate
+from .payload import coverage_note, from_older_build, history_notes, preview, validate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # references/ sits beside scripts/ in the skill folder, and inside the package when installed with pip
@@ -79,7 +79,7 @@ def do_build(agents: list[str] | None, name: str | None, sharpened: bool, quiet:
             "bytes": len(json.dumps(p, ensure_ascii=False).encode()), "payload": paths["payload"], "preview": paths["preview"],
             "report": paths["report"], "quotes": [q["text"] for q in p["quotes"]], "quote_candidates": ideas,
             "facts": facts.find(res["sessions"], [t for a in chosen for t in found["agents"][a]["year_times"]]),
-            "notes": [n for n in [*(found["agents"][a].get("note") for a in chosen), coverage_note(p)] if n]}
+            "notes": [n for n in [*(found["agents"][a].get("note") for a in chosen), coverage_note(p), *history_notes(p)] if n]}
 
 
 def last_agents() -> list[str] | None:
@@ -130,6 +130,8 @@ def do_upload(open_it: bool) -> dict:
     if not os.path.isfile(path):
         return {"error": "Nothing to upload yet. Run build first."}
     payload = read_json(path)
+    if from_older_build(payload):
+        return {"error": "This build was made by an older Agent Wrapped, so it wasn't sent. Run build again, then upload."}
     problems = validate(payload)
     if problems:
         return {"error": "payload.json doesn't match the contract, so it wasn't sent.", "problems": problems}
@@ -205,12 +207,12 @@ def do_sharpen_status() -> dict:
 def run_all() -> int:
     print(f"Agent Wrapped {__version__}: your year with AI coding agents, as cards you can share.")
     found = scan.scan(progress=lambda m: print(f"  {m}...", flush=True))
-    rows = [r for r in scan.summary(found) if r["sessions"]]
-    if not rows:
+    rows = [r for r in scan.summary(found) if r["sessions"] or r["year_prompts"]]
+    if not any(r["sessions"] for r in rows):
         print("No Claude Code, Codex, Cursor, OpenCode, Gemini CLI or Antigravity CLI sessions from the last 30 days were found on this machine.")
         return 1
     for r in rows:
-        print(f"  {r['label']}: {r['sessions']:,} sessions and {r['prompts']:,} prompts in the last 30 days")
+        print(f"  {r['label']}: {r['sessions']:,} sessions and {r['prompts']:,} prompts in the last 30 days, {r['year_prompts']:,} prompts this year")
     print("Counting...", flush=True)
     res = do_build([r["agent"] for r in rows], None, False, found=found)
     if res.get("error"):

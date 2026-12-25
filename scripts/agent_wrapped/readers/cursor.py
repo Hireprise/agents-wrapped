@@ -15,8 +15,8 @@ import tempfile
 import zlib
 
 from ..engine.pp_codex import _patch_stats
-from ..engine.pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_scratch, is_sensitive,
-                                parse_ts, patch_counts, weakens, weakens_command)
+from ..engine.pp_common import (INSTRUCTION_FILE_RX, MALFORMED, classify_command, clip, count, is_internal, is_scratch,
+                                is_sensitive, parse_ts, patch_counts, weakens, weakens_command)
 from ..engine.pp_edits import line_change, note_shell_writes
 
 MAX_COMPOSERS = 5000
@@ -89,7 +89,8 @@ def _saved_change(result, content):
     return None if before is None and result.get("beforeContentId") else line_change(before or "", after)
 
 
-def _session(composer: dict, bubbles: list[dict], db_path: str, cutoff: float | None, content=lambda _key: None) -> dict:
+def _session(composer: dict, bubbles: list[dict], db_path: str, cutoff: float | None, content=lambda _key: None,
+             end: float | None = None) -> dict:
     cid = str(composer.get("composerId") or "cursor")
     s = {"id": cid, "tool": "cursor", "file": db_path, "cwd": "", "entrypoint": "cursor", "branch": None, "script": False,
          "events": [], "bad_lines": 0, "integrity": {"out_of_order": 0, "no_request_id": 0, "missing_parent": 0},
@@ -103,7 +104,7 @@ def _session(composer: dict, bubbles: list[dict], db_path: str, cutoff: float | 
     for i, b in enumerate(bubbles):
         t = _bubble_time(b) or last_t
         last_t = t
-        if cutoff and t is not None and t < cutoff:
+        if t is not None and ((cutoff and t < cutoff) or (end and t >= end)):
             continue
         if b.get("type") == 1:
             text = str(b.get("text") or "").strip()
@@ -116,14 +117,14 @@ def _session(composer: dict, bubbles: list[dict], db_path: str, cutoff: float | 
         if b.get("type") != 2:
             continue
         info = b.get("modelInfo") if isinstance(b.get("modelInfo"), dict) else {}
-        model = info.get("modelName") or b.get("model") or cfg.get("modelName")
+        model = str(info.get("modelName") or b.get("model") or cfg.get("modelName") or "")
         if b.get("text"):
             last_agent, last_agent_t = str(b["text"]), t
             if model:
                 models[model] = models.get(model, 0) + 1
         tc = b.get("tokenCount") if isinstance(b.get("tokenCount"), dict) else {}
-        tok["input"] += int(tc.get("inputTokens") or 0)
-        tok["output"] += int(tc.get("outputTokens") or 0)
+        tok["input"] += count(tc.get("inputTokens"))
+        tok["output"] += count(tc.get("outputTokens"))
         tool = b.get("toolFormerData") if isinstance(b.get("toolFormerData"), dict) else None
         if not tool or not tool.get("name"):
             continue
@@ -157,10 +158,11 @@ def _session(composer: dict, bubbles: list[dict], db_path: str, cutoff: float | 
     return s
 
 
-def read_all(cutoff: float | None, year_start: float | None = None, db_path: str | None = None) -> dict:
-    """{found, sessions (from cutoff), year_times (prompt times from year_start), skipped (a reason or None)}."""
+def read_all(cutoff: float | None, year_start: float | None = None, db_path: str | None = None, end: float | None = None) -> dict:
+    """{found, sessions (from cutoff), whole (the same chats from year_start), year_times (prompt times from year_start),
+    skipped (a reason or None), incomplete (whether chats were left out)}."""
     db_path = db_path or find_db()
-    out = {"found": bool(db_path), "sessions": [], "year_times": [], "skipped": None, "path": db_path}
+    out = {"found": bool(db_path), "sessions": [], "whole": [], "year_times": [], "skipped": None, "incomplete": False, "path": db_path}
     if not db_path:
         return out
     tmp = tempfile.mkdtemp(prefix="agent-wrapped-cursor-")
@@ -195,14 +197,16 @@ def read_all(cutoff: float | None, year_start: float | None = None, db_path: str
             composers.append((updated, c))
         composers.sort(key=lambda x: -x[0])
         total = 0
-        for _u, c in composers[:MAX_COMPOSERS]:
-            if total >= MAX_BUBBLES:
+        for n, (_u, c) in enumerate(composers):
+            if n >= MAX_COMPOSERS or total >= MAX_BUBBLES:
+                out["incomplete"] = True
+                out["skipped"] = "Cursor's oldest chats this year were left out, since there are too many to read."
                 break
             cid = str(c.get("composerId") or "")
             conv = c.get("conversation") if isinstance(c.get("conversation"), list) else []
             if not conv:
-                heads = c.get("fullConversationHeadersOnly") or []
-                for h in heads:
+                heads = c.get("fullConversationHeadersOnly")
+                for h in heads if isinstance(heads, list) else []:
                     if not isinstance(h, dict):
                         continue
                     r = con.execute("SELECT value FROM cursorDiskKV WHERE key = ?", (f"bubbleId:{cid}:{h.get('bubbleId')}",)).fetchone()
@@ -216,10 +220,15 @@ def read_all(cutoff: float | None, year_start: float | None = None, db_path: str
                     t = _bubble_time(b)
                     if t and (not year_start or t >= year_start):
                         out["year_times"].append(t)
-            s = _session(c, conv, db_path, cutoff, content)
-            if any(ev.get("k") == "human" for ev in s["events"]):
-                out["sessions"].append(s)
+            for name, start in (("sessions", cutoff), ("whole", year_start)):
+                try:
+                    s = _session(c, conv, db_path, start, content, end)
+                except MALFORMED:
+                    continue  # a row of an unexpected shape
+                if any(ev.get("k") == "human" for ev in s["events"]):
+                    out[name].append(s)
     except sqlite3.Error:
+        out["incomplete"] = True
         out["skipped"] = "This version of Cursor stores its history in a way Agent Wrapped can't read yet."
     finally:
         con.close()

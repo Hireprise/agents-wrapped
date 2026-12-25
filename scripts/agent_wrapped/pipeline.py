@@ -17,7 +17,8 @@ def analyze(scan_result: dict, chosen: list[str], model_labels: dict | None = No
     if not sessions:
         return {"error": "No sessions with typed prompts in the last 30 days for the agents chosen."}
     model = model_labels or {}
-    labels = {**pp_labels.pattern_labels(sessions), **model}
+    older = [s for a in chosen if a in scan_result["agents"] for s in scan_result["agents"][a]["whole"]]
+    labels = {**pp_labels.pattern_labels(older), **pp_labels.pattern_labels(sessions), **model}
     tasks = [pp_tasks.analyse(t, labels) for s in sessions for t in pp_tasks.segment(s, labels)]
     in_tasks = [ev["id"] for s in sessions for ev in s["events"] if ev.get("k") == "human"]
     n_model = sum(1 for i in in_tasks if i in model)

@@ -97,7 +97,7 @@ class _Places:
     def _join(self, folder: str, path: str) -> str:
         if re.match(r"^([A-Za-z]:|/|~)", path):
             return re.sub(r"^/([A-Za-z])/", r"\1:/", path) if re.match(r"^[A-Za-z]:", self.cwd) else path
-        return f"{folder.rstrip('/')}/{re.sub(r'^(\./)+', '', path)}" if folder else path
+        return folder.rstrip("/") + "/" + re.sub(r"^(\./)+", "", path) if folder else path
 
     def file(self, tok: str, at: int) -> str | None:
         """The file a write lands in, or None when it can't be told or isn't work: a temp file, a log, a device."""

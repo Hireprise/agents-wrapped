@@ -20,10 +20,12 @@ import shutil
 import sqlite3
 import tempfile
 import zlib
+from collections import Counter
 
 from ..engine.pp_claude import ABSOLUTELY_RIGHT_RX, add_subagent_edits, instruction_file
-from ..engine.pp_common import (INSTRUCTION_FILE_RX, UI_CHECK_TOOL_RX, classify_command, clip, is_internal, is_scratch,
-                                is_sensitive, parse_ts, patch_counts, runs, weakens, weakens_command)
+from ..engine.pp_common import (INSTRUCTION_FILE_RX, MALFORMED, UI_CHECK_TOOL_RX, classify_command, clip, count,
+                                is_internal, is_scratch, is_sensitive, parse_ts, patch_counts, runs, weakens,
+                                weakens_command)
 from ..engine.pp_edits import line_change, note_shell_writes
 
 REJECTED = "The user rejected permission to use this specific tool call"
@@ -210,7 +212,7 @@ def _tool_event(p: dict, t: float | None, cwd: str, known: dict[str, str]) -> di
             add, rem, added, removed = line_change(known.get(path, ""), str(inp.get("content") or ""))
         elif diff:
             _, _, added, removed = patch_counts(str(diff.get("patch") or meta.get("diff") or "").splitlines())
-            add, rem = int(diff.get("additions") or 0), int(diff.get("deletions") or 0)
+            add, rem = count(diff.get("additions")), count(diff.get("deletions"))
         else:
             pairs = inp.get("edits") if isinstance(inp.get("edits"), list) else [inp]
             old, new = ("\n".join(str(x.get(k) or "") for x in pairs if isinstance(x, dict)) for k in ("oldString", "newString"))
@@ -221,7 +223,7 @@ def _tool_event(p: dict, t: float | None, cwd: str, known: dict[str, str]) -> di
     elif name == "apply_patch":
         changed = [f for f in meta.get("files") or [] if isinstance(f, dict)]
         files = [str(f.get("movePath") or f.get("filePath") or "") for f in changed]
-        ev.update({"add": sum(int(f.get("additions") or 0) for f in changed), "rem": sum(int(f.get("deletions") or 0) for f in changed),
+        ev.update({"add": sum(count(f.get("additions")) for f in changed), "rem": sum(count(f.get("deletions")) for f in changed),
                    "files": files, "file": files[0] if files else "",
                    "scratch": bool(files) and all(is_internal(f) or is_scratch(f) for f in files),
                    "sensitive": any(is_sensitive(f) for f in files), "instr": any(INSTRUCTION_FILE_RX.search(f) for f in files)})
@@ -247,7 +249,8 @@ def _answers(p: dict) -> tuple[str, str]:
     return "\n".join(a for _, a in pairs), "\n".join(q for q, _ in pairs)
 
 
-def _session(row: dict, messages: list[dict], parts: dict[str, list[dict]], db_path: str, cutoff: float | None) -> dict:
+def _session(row: dict, messages: list[dict], parts: dict[str, list[dict]], db_path: str, cutoff: float | None,
+             end: float | None = None) -> dict:
     sid, cwd = str(row["id"]), str(row.get("directory") or "")
     instr, standing = instruction_file(cwd)
     s = {"id": sid, "tool": "opencode", "file": db_path, "cwd": cwd, "entrypoint": "opencode", "branch": None, "script": False,
@@ -258,8 +261,11 @@ def _session(row: dict, messages: list[dict], parts: dict[str, list[dict]], db_p
     models, tok, known = {}, dict.fromkeys(TOKEN_KEYS, 0), {}
     last_agent, last_agent_t, own_commands, refused = "", None, set(), False
 
+    asked: Counter = Counter()
+
     def human(t, text, via, i, **extra):
-        s["events"].append({"k": "human", "t": t, "id": f"{tag}-{i:05d}-{len(s['events'])}", "via": via, "text": text, "sel": False,
+        asked[i] += 1  # counted within the message, so a prompt has the same id however far back a read starts
+        s["events"].append({"k": "human", "t": t, "id": f"{tag}-{i:05d}-{asked[i]}", "via": via, "text": text, "sel": False,
                             "open_file": False, "img": 0, "att_file": False, "cmd": None, "mode": None,
                             "prev_agent": clip(last_agent[-600:], 600),
                             "since_agent": (t - last_agent_t) if (t and last_agent_t) else None, **extra})
@@ -267,7 +273,7 @@ def _session(row: dict, messages: list[dict], parts: dict[str, list[dict]], db_p
     for i, m in enumerate(messages):
         d, mine = m["data"], parts.get(m["id"], [])
         t = _created(d)
-        if cutoff and t is not None and t < cutoff:
+        if t is not None and ((cutoff and t < cutoff) or (end and t >= end)):
             for p in mine:
                 _follow(p, known)
             continue
@@ -299,7 +305,7 @@ def _session(row: dict, messages: list[dict], parts: dict[str, list[dict]], db_p
         if d.get("role") != "assistant":
             continue
         refused = False
-        if d.get("parentID") in own_commands:
+        if str(d.get("parentID")) in own_commands:
             for p in mine:
                 state = _dict(p, "state")
                 if p.get("type") == "tool":
@@ -311,10 +317,10 @@ def _session(row: dict, messages: list[dict], parts: dict[str, list[dict]], db_p
         cache = _dict(used, "cache")
         if model and not d.get("summary"):
             models[model] = models.get(model, 0) + 1
-        tok["input"] += int(used.get("input") or 0)
-        tok["output"] += int(used.get("output") or 0) + int(used.get("reasoning") or 0)
-        tok["cache_read"] += int(cache.get("read") or 0)
-        tok["cache_write"] += int(cache.get("write") or 0)
+        tok["input"] += count(used.get("input"))
+        tok["output"] += count(used.get("output")) + count(used.get("reasoning"))
+        tok["cache_read"] += count(cache.get("read"))
+        tok["cache_write"] += count(cache.get("write"))
         for p in mine:
             if p.get("type") == "text" and p.get("text"):
                 last_agent = str(p["text"])
@@ -358,7 +364,8 @@ def _add_subagent(parent: dict, child: dict) -> None:
     add_subagent_edits(parent, [dict(ev, sub=True) for ev in edits])
 
 
-def _read_db(con, db_path: str, cutoff: float | None, year_start: float | None, out: dict, seen: set) -> None:
+def _read_db(con, db_path: str, cutoff: float | None, year_start: float | None, out: dict, seen: set,
+             end: float | None = None) -> None:
     earliest = min((x for x in (cutoff, year_start) if x), default=None)
     tables = {r["name"] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "seq" not in {r["name"] for r in con.execute("PRAGMA table_info(session_message)")}:
@@ -380,7 +387,9 @@ def _read_db(con, db_path: str, cutoff: float | None, year_start: float | None, 
             sid = parent
         return sid
 
-    built, children = {}, []
+    windows = (("sessions", cutoff), ("whole", year_start))
+    built: dict[str, dict] = {name: {} for name, _ in windows}
+    children: dict[str, list] = {name: [] for name, _ in windows}
     for sid, row in rows.items():
         child = root_of(sid) != sid
         updated = parse_ts(row.get("time_updated"))
@@ -390,40 +399,43 @@ def _read_db(con, db_path: str, cutoff: float | None, year_start: float | None, 
         for m in _messages(con, tables, sid):
             d = m["data"]
             # a forked session starts with copies of the messages it was forked from
-            key = (_dict(d, "time").get("created"), d.get("role"), d.get("modelID"))
+            key = (str(_dict(d, "time").get("created")), str(d.get("role")), str(d.get("modelID")))
             if child or key not in seen:
                 seen.add(key)
                 messages.append(m)
-        recent = not (cutoff and updated and updated < cutoff)
-        if child and not recent:
-            continue
-        parts = {m["id"]: _parts(con, tables, m, str(row.get("directory") or "")) for m in messages
-                 if recent or m["data"].get("role") == "user"}
+        parts = {m["id"]: _parts(con, tables, m, str(row.get("directory") or "")) for m in messages}
         if not child:
             times = [t for m in messages if m["data"].get("role") == "user" and _typed(parts.get(m["id"], []))
                      for t in [_created(m["data"])] if t and (not year_start or t >= year_start)]
             out["year_times"] += times
             out["year_sessions"] += bool(times)
-        if recent:
-            s = _session(row, messages, parts, db_path, cutoff)
+        for name, start in windows:
+            if start and updated and updated < start:
+                continue
+            try:
+                s = _session(row, messages, parts, db_path, start, end)
+            except MALFORMED:
+                continue  # a row of an unexpected shape
             if child:
-                children.append((root_of(sid), s))
+                children[name].append((root_of(sid), s))
             else:
-                built[sid] = s
-    for root, child in children:
-        if root in built:
-            _add_subagent(built[root], child)
-    out["sessions"] += [s for s in built.values() if any(ev.get("k") == "human" for ev in s["events"])]
+                built[name][sid] = s
+    for name, _ in windows:
+        for root, child in children[name]:
+            if root in built[name]:
+                _add_subagent(built[name][root], child)
+        out[name] += [s for s in built[name].values() if any(ev.get("k") == "human" for ev in s["events"])]
 
 
-def read_all(cutoff: float | None, year_start: float | None = None, db_paths: list[str] | None = None) -> dict:
-    """{found, sessions (from cutoff), year_times (prompt times from year_start), year_sessions, skipped (a reason or None)}."""
+def read_all(cutoff: float | None, year_start: float | None = None, db_paths: list[str] | None = None, end: float | None = None) -> dict:
+    """{found, sessions (from cutoff), whole (the same chats from year_start), year_times (prompt times from year_start),
+    year_sessions, skipped (a reason or None)}."""
     db_paths = find_dbs() if db_paths is None else db_paths
-    out, seen = {"found": bool(db_paths), "sessions": [], "year_times": [], "year_sessions": 0, "skipped": None}, set()
+    out, seen = {"found": bool(db_paths), "sessions": [], "whole": [], "year_times": [], "year_sessions": 0, "skipped": None}, set()
     for db_path in db_paths:
         try:
             with _open_copy(db_path) as con:
-                _read_db(con, db_path, cutoff, year_start, out, seen)
+                _read_db(con, db_path, cutoff, year_start, out, seen, end)
         except (OSError, sqlite3.Error):
             out["skipped"] = "Some of OpenCode's history could not be read, so it may be incomplete."
     out["year_times"].sort()

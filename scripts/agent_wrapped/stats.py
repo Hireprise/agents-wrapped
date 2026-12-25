@@ -142,20 +142,78 @@ def year_times(agents: dict, w: dict) -> tuple[dict[str, list[float]], bool]:
     return {a: complete.get(a, recent[a]) for a in agents}, True
 
 
-def coverage(times: list[float], partial: bool, w: dict) -> dict | None:
-    """The days an agent counts for on the year cards: the whole last 30 for an incomplete log, even an empty one,
-    since its earlier prompts are still missing. Otherwise its first and last prompt, or None without any."""
-    if partial:
-        return {"from": w["recent_from"].isoformat(), "to": w["end_day"].isoformat(), "partial": True}
+def coverage(got: dict, w: dict) -> dict | None:
+    """The days an agent is known to have been used, first to last, or None without any. For an incomplete log it holds
+    at least the whole last 30, even without a prompt in them, since earlier ones are still missing."""
+    days = {local_day(t) for t in got["year_times"]} | got.get("other_days", set())
+    if got.get("year_partial"):
+        days |= {w["recent_from"], w["end_day"]}
+    if not days:
+        return None
+    return {"from": min(days).isoformat(), "to": max(days).isoformat(), "partial": bool(got.get("year_partial"))}
+
+
+def activity(agents: dict, w: dict) -> dict | None:
+    """Every day of the year with a prompt in any log, those that miss part of the year included, so its numbers are a
+    minimum when `at_least` is set. None in January, when the last 30 days are the year."""
+    if w["year_start"] > w["recent_cutoff"]:
+        return None
+    times = sorted(t for got in agents.values() for t in got["year_times"])
+    days = {local_day(t) for t in times}.union(*(got.get("other_days", set()) for got in agents.values()))
     if not times:
         return None
-    return {"from": local_day(min(times)).isoformat(), "to": local_day(max(times)).isoformat(), "partial": False}
+    first, busiest = datetime.fromtimestamp(times[0]), max(Counter(local_day(t) for t in times).items(), key=lambda kv: (kv[1], kv[0]))
+    by_month = Counter(d.month for d in days)
+    return {"from": min(days).isoformat(), "to": max(days).isoformat(), "prompts": len(times), "active_days": len(days),
+            "longest_streak": longest_streak(days),
+            "months": [by_month[m] if min(days).month <= m <= w["end_day"].month else None for m in range(1, 13)],
+            "busiest_day": {"date": busiest[0].isoformat(), "prompts": busiest[1]},
+            "first_prompt": {"date": first.date().isoformat(), "minute": first.hour * 60 + first.minute},
+            "at_least": any(got.get("year_partial") or got.get("incomplete") for got in agents.values())}
 
 
-def agent_block(agent: str, sessions: list[dict], year: dict | None, covered: dict | None = None) -> dict:
+def token_use(got: dict) -> dict | None:
+    """Every token an agent used this year, by model: Claude Code's from its own statistics too, the others' from their
+    conversations, where a chat that switched models counts under `other`."""
+    if "tokens" in got:
+        t = got["tokens"]
+        if not t:
+            return None
+        models, start, end, saved = Counter(), t["from"], t["to"], t["saved"]
+        for m, n in t["models"].items():
+            models[model_slug(m)] += n
+    else:
+        models, saved = Counter(), False
+        for s in got["whole"] or got["sessions"]:
+            for part in (s.get("replies"), s.get("subagent_replies")):
+                used, n = (part or {}).get("models") or {}, sum(((part or {}).get("tokens") or {}).values())
+                models[model_slug(next(iter(used))) if len(used) == 1 else "other"] += int(n)
+        times = [ev["t"] for s in got["whole"] or got["sessions"] for ev in prompts_of(s)]
+        if not times or not sum(models.values()):
+            return None
+        start, end = local_day(min(times)), local_day(max(times))
+    return {"from": start.isoformat(), "to": end.isoformat(), "total": sum(models.values()),
+            "models": top(models, 7, "model", "tokens"), "source": "stats" if saved else "logs"}
+
+
+def totals(sessions: list[dict], labels: dict, agents: dict, w: dict) -> dict | None:
+    """The same counts as `collect`, over every conversation since 1 January that is still on disk; None when none is
+    older than the last 30 days. `at_least` says that some agent had more of them."""
+    times = [ev["t"] for s in sessions for ev in prompts_of(s)]
+    if not times or min(times) >= w["recent_cutoff"]:
+        return None
+    c = collect(sessions, labels)
+    return {"from": local_day(min(times)).isoformat(), "to": w["end_day"].isoformat(),
+            "at_least": any((got.get("conversations") or {}).get("partial") for got in agents.values()),
+            "prompts": len(times), "active_days": len({local_day(t) for t in times}),
+            **{k: c[k] for k in ("models", "tokens", "code", "sessions", "languages", "toolbelt", "redirects", "fun")}}
+
+
+def agent_block(agent: str, got: dict, w: dict) -> dict:
+    sessions, y = got["sessions"], got["year"] or {}
     prompts = [ev for s in sessions for ev in prompts_of(s)]
     surf = Counter(surface(s) for s in sessions if prompts_of(s))
-    y = year or {}
+    kept = got.get("conversations")
     return {
         "agent": agent,
         "recent": {"sessions": sum(1 for s in sessions if prompts_of(s)), "prompts": len(prompts),
@@ -164,7 +222,9 @@ def agent_block(agent: str, sessions: list[dict], year: dict | None, covered: di
         "year": {"first_use": y.get("first_use"), "prompts": y.get("prompts"), "sessions": y.get("sessions"),
                  "launches": y.get("launches"), "projects": y.get("projects"), "queued_messages": y.get("queued_messages"),
                  "source": y.get("source")},
-        "coverage": covered,
+        "coverage": coverage(got, w),
+        "conversations": {**kept, "from": kept["from"].isoformat(), "to": kept["to"].isoformat()} if kept else None,
+        "usage": token_use(got),
     }
 
 
@@ -286,7 +346,7 @@ def collect(sessions: list[dict], labels: dict) -> dict:
                 "thanks": sum(1 for t in owns if THANKS_RX.search(t)),
                 "opener": {"word": top_opener[0], "count": top_opener[1]} if top_opener and top_opener[1] >= 3 else None,
                 "shortest_prompt": {"chars": len(shortest), "word": opener(shortest) if shortest and opener(shortest) == shortest.lower().strip(".!?, ").replace("'", "") else None} if shortest else None,
-                "longest_prompt_words": max(word_counts, default=0),
+                "longest_prompt_words": min(max(word_counts, default=0), 200_000),  # the most the server takes
                 "clears": sum(1 for s in sessions for ev in s["events"] if ev.get("k") == "clear"),
                 "plan_mode": sum(1 for ev in tools if ev.get("name") == "ExitPlanMode"),
                 "compactions": sum(1 for s in sessions for ev in s["events"] if ev.get("k") == "compact"),
@@ -320,6 +380,6 @@ def badges(p: dict) -> list[str]:
         out.append("polyglot")
     if sum(1 for a in p["agents"] if a["recent"]["prompts"] > 0 or a["recent"]["sessions"] > 0) >= 2:
         out.append("multi_agent")
-    if (p["streaks"].get("longest") or 0) >= 14:
+    if max(p["streaks"].get("longest") or 0, (p.get("activity") or {}).get("longest_streak") or 0) >= 14:
         out.append("streak_master")
     return out

@@ -5,7 +5,9 @@ description: Agent Wrapped, a Spotify-Wrapped-style recap of a developer's year 
 
 # Agent Wrapped
 
-Agent Wrapped reads the developer's agent logs on this machine, counts their year, and puts up a page of up to 12 cards that they can share on LinkedIn. Python scripts do all the counting, so every number is counted, never written by a model, and the same logs always give the same numbers.
+Agent Wrapped reads the developer's agent logs on this machine, counts their year, and puts up a page of up to 13 cards that they can share on LinkedIn. Python scripts do all the counting, so every number is counted, never written by a model, and the same logs always give the same numbers.
+
+**Assume this is a work laptop.** Prompts, code, file names, and project or client names stay on this computer. `AW upload` is the only command that may send anything, and it sends only `payload.json`, whose only free text is up to three short, harmless prompts. Never send, paste or summarise anything else from the logs, in any tool or in your reply, and never run `claude -p "/usage"`: what it prints includes file paths and skill names. If the person isn't sure their company allows sharing usage counts, stop after the build and let them decide.
 
 **Asking for a Wrapped is asking for the page, so do the whole run without questions and report once, at the end.** The page is unlisted: only someone with its link can open it, and the developer can hide any card or delete it.
 
@@ -31,7 +33,7 @@ If it returns an `error`, no logs were found: say Agent Wrapped looks in `~/.cla
 AW quotes set --pick '[{"id":3},{"id":7,"text":"the same words, some cut"}]'
 ```
 
-They go on a page other people may see, so a candidate has to be harmless to a stranger. Leave out any that names or describes a person, a company, a client or an unreleased project, says anything about health, money, love, politics or religion, insults someone, or that you have any doubt about. You can shorten one by cutting words, never by adding or changing them. If none are both funny and harmless, skip this step: the page simply has no quote card.
+Candidates are short and use only ordinary words, but they still go on a page other people may see, so a candidate has to be harmless to a stranger and to the person's employer. Leave out any that names or describes a person, a company, a client or an unreleased project, says anything about health, money, love, politics or religion, insults someone, or that you have any doubt about. You can shorten one by cutting words, never by adding or changing them. If none are both funny and harmless, skip this step: the page simply has no quote card.
 
 If `quotes` in the build's answer already lists some, they were picked on an earlier run. Keep them and skip this step.
 
@@ -52,7 +54,9 @@ Keep it short:
 - What was sent: the counts, plus the `quotes` in the upload's answer, word for word, or that no prompts were sent. They can read all of it in the `preview` file.
 - Their title, such as "The Impatient Orchestrator". Use the `title` in the upload's answer, since that one is on the page. If it has none, the page doesn't show the habit yet: give the build's `title`, and say so. When the title is the same as the build's, add the build's `title_line`, word for word.
 - The most surprising of the build's `facts`. Facts are counted on this machine and are not on the page or in the upload.
-- Any `notes` from the build, such as which part of the year each agent counts for.
+- The `notes` from the build that matter to them, in a sentence or two: which part of the year each agent counts for, and what the logs no longer held.
+
+**Never call a 30-day number a year.** Claude Code deletes conversations after 30 days unless told not to. When `notes` says its counts are from the last 30 days, say so beside any hours, lines or small count you mention. Its tokens and active days can reach further back, through its saved statistics and prompt log; give the date they start from. Their type and how they work are always read from the last 30 days.
 
 Don't quote other prompts, `report.html` or the label batches in the chat, and don't offer the extras below.
 
@@ -83,7 +87,7 @@ Check with `AW sharpen status`: redo any batch in `missing`, and fix anything in
 
 ### "Keep my full history" (Claude Code only)
 
-Claude Code deletes transcripts after 30 days, which is why most cards cover the last 30 days. `AW history status` shows what is already on. Each of these changes `~/.claude/settings.json`, so run only what they asked for:
+Claude Code deletes transcripts after 30 days, which is why its hours and lines reach back no further. The other agents keep theirs. `AW history status` shows what is already on. Each of these changes `~/.claude/settings.json`, so run only what they asked for:
 
 - `AW history keep-transcripts --yes` sets `cleanupPeriodDays` to 36500, so transcripts stay.
 - `AW history add-ledger-hook --yes` adds a SessionEnd hook that saves each session's counts, never its text, to `~/.agent-wrapped/ledger.jsonl`.

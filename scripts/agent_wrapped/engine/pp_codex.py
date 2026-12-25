@@ -11,8 +11,8 @@ import zlib
 from collections import Counter
 
 from .pp_claude import ABSOLUTELY_RIGHT_RX, instruction_file, standing_check_files
-from .pp_common import (INSTRUCTION_FILE_RX, classify_command, clip, is_internal, is_sensitive, parse_ts, patch_counts,
-                       weakens, weakens_command)
+from .pp_common import (INSTRUCTION_FILE_RX, MALFORMED, classify_command, clip, count, is_internal, is_sensitive,
+                        parse_ts, patch_counts, weakens, weakens_command)
 from .pp_edits import find_patch, note_shell_writes, without_patches
 
 INJECTED = ("<user_instructions>", "<environment_context>", "# AGENTS.md instructions", "<turn_aborted>")
@@ -42,6 +42,19 @@ def open_rollout(path: str):
     if path.endswith(".zst"):
         return _zstd_open(path)
     return open(path, encoding="utf-8", errors="replace")
+
+
+def rollout_lines(path: str, damaged: list[str] | None = None):
+    """The lines of a rollout, up to where it can no longer be read; the path of one that is cut short goes in `damaged`."""
+    try:
+        fh = open_rollout(path)
+        if fh is None:
+            return
+        with fh:
+            yield from fh
+    except Exception:  # OSError, EOFError, or the own error of whichever library unpacks it
+        if damaged is not None:
+            damaged.append(path)
 
 
 def rollout_files(roots: list[str], cutoff: float | None) -> tuple[list[str], int]:
@@ -220,21 +233,16 @@ def _note_applied(ev: dict, changes: dict) -> None:
     _note_files(ev, ev["files"])
 
 
-def read_session(path: str, cutoff: float | None = None) -> dict | None:
+def read_session(path: str, cutoff: float | None = None, end: float | None = None) -> dict | None:
     rows = []
-    try:
-        fh = open_rollout(path)
-        if fh is None:
-            return None
-        with fh:
-            for line in fh:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(e, dict):
-                    rows.append(e)
-    except OSError:
+    for line in rollout_lines(path):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            rows.append(e)
+    if not rows:
         return None
     meta = next((r.get("payload") or {} for r in rows if r.get("type") == "session_meta"), {})
     cwd = meta.get("cwd") or ""
@@ -243,7 +251,7 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
     git = meta.get("git") if isinstance(meta.get("git"), dict) else {}
     session = {"id": sid, "tool": "codex", "file": path, "cwd": cwd, "entrypoint": originator, "branch": git.get("branch"),
                "script": "exec" in originator.lower() or "sdk" in originator.lower(), "events": [], "bad_lines": 0,
-               "integrity": {"out_of_order": 0, "no_request_id": 0, "missing_parent": 0}}
+               "integrity": {"out_of_order": 0, "no_request_id": 0, "missing_parent": 0}, "cut": False}
     if session["script"]:
         return session
     instr, standing = instruction_file(cwd)
@@ -263,6 +271,9 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
                 session["integrity"]["out_of_order"] += 1
             prev_t = t if prev_t is None else max(prev_t, t)
         if cutoff and t is not None and t < cutoff:
+            session["cut"] = True
+            continue
+        if end and t is not None and t >= end:
             continue
         p = r.get("payload") or {}
         typ, pt = r.get("type"), p.get("type")
@@ -292,11 +303,11 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
             u = p.get("usage") if isinstance(p.get("usage"), dict) else None
             if u and rid not in seen_responses:
                 seen_responses.add(rid)
-                cached = int(u.get("cached_input_tokens") or 0)
-                tok["input"] += max(0, int(u.get("input_tokens") or 0) - cached)
+                cached = count(u.get("cached_input_tokens"))
+                tok["input"] += max(0, count(u.get("input_tokens")) - cached)
                 tok["cache_read"] += cached
-                tok["cache_write"] += int(u.get("cache_write_input_tokens") or 0)
-                tok["output"] += int(u.get("output_tokens") or 0)
+                tok["cache_write"] += count(u.get("cache_write_input_tokens"))
+                tok["output"] += count(u.get("output_tokens"))
                 if p.get("model") or model:
                     models[str(p.get("model") or model)] += 1
             continue
@@ -304,10 +315,10 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
             # last_token_usage is per request, so summing it respects the cutoff; cached input is part of input_tokens
             u = (p.get("info") or {}).get("last_token_usage") if isinstance(p.get("info"), dict) else None
             if isinstance(u, dict):
-                cached = int(u.get("cached_input_tokens") or 0)
-                tok["input"] += max(0, int(u.get("input_tokens") or 0) - cached)
+                cached = count(u.get("cached_input_tokens"))
+                tok["input"] += max(0, count(u.get("input_tokens")) - cached)
                 tok["cache_read"] += cached
-                tok["output"] += int(u.get("output_tokens") or 0)
+                tok["output"] += count(u.get("output_tokens"))
             continue
         if typ == "event_msg" and pt == "agent_message":
             last_agent, last_agent_t = str(p.get("message") or ""), t
@@ -395,11 +406,17 @@ def read_session(path: str, cutoff: float | None = None) -> dict | None:
     return session
 
 
-def read_all(roots: list[str], cutoff: float | None, project_filter: str | None = None):
+def read_all(roots: list[str], cutoff: float | None, project_filter: str | None = None, done: list[dict] | None = None,
+             end: float | None = None):
+    """Every session from cutoff on, up to `end`; `done` holds an earlier call's sessions, and the whole ones among them aren't read again."""
     sessions = []
+    whole = {s["file"]: s for s in done or [] if not s.get("cut")}
     files, _unreadable = rollout_files(roots, cutoff)
     for p in files:
-        s = read_session(p, cutoff)
+        try:
+            s = whole.get(p) or read_session(p, cutoff, end)
+        except MALFORMED:
+            continue  # a row of an unexpected shape
         if s is None:
             continue
         if project_filter and project_filter.lower() not in (s.get("cwd") or "").lower():
