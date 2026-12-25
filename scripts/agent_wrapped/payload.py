@@ -15,6 +15,7 @@ from .stats import activity, agent_block, badges, clock_and_streaks, collect, mo
 
 SCHEMA = "agent-wrapped.v1"
 MAX_BYTES = 16 * 1024
+ROOM = 1024
 NAME_RX = re.compile(r"^[\w .'\-]{1,32}$", re.UNICODE)
 
 
@@ -92,9 +93,17 @@ def build(scan_result: dict, chosen: list[str], labels: dict, card: dict, detail
     counts = {**(payload["totals"] or c), "agents": agents}
     payload["estimates"] = estimate(got, labels, counts, payload["activity"], w)
     payload["badges"] = badges(payload)
+    leave_room(payload)
     if payload["checks"]["checked_share"] is not None:
         payload["checks"]["checked_share"] = round(float(payload["checks"]["checked_share"]), 3)
     return payload
+
+
+def leave_room(p: dict) -> None:
+    """Drop the prompts of each day from an upload that would come near the server's limit, quotes still to be added. The
+    page then shows the weekdays instead, which beats no page at all."""
+    if p["activity"] and len(json.dumps(p).encode()) > MAX_BYTES - ROOM:
+        p["activity"]["daily"] = None
 
 
 def fluency_block(card: dict) -> dict | None:
@@ -149,7 +158,7 @@ TOTALS_KEYS = ["from", "to", "at_least", "prompts", "active_days", "models", "to
                "redirects", "fun"]
 ESTIMATE_KEYS = ["from", "to", "counted", "prompts", "saved_prompts", "active_minutes", "subagents", "lines_added", "lines_removed",
                  "files_touched", "words_typed", "output_tokens", "tokens", "redirects", "fun"]
-ACTIVITY_KEYS = ["from", "to", "prompts", "active_days", "longest_streak", "months", "busiest_day", "first_prompt", "at_least"]
+ACTIVITY_KEYS = ["from", "to", "prompts", "active_days", "daily", "longest_streak", "months", "busiest_day", "first_prompt", "at_least"]
 
 
 def _span(obj) -> bool:
@@ -195,6 +204,10 @@ def _check_history(p: dict, bad: list[str]) -> None:
         if not (_span(act) and isinstance(act["at_least"], bool) and _date(act["busiest_day"]["date"]) and _date(act["first_prompt"]["date"])
                 and len(act["months"]) == 12):
             bad.append("activity")
+        daily = act["daily"]  # null when there was no room for it
+        if daily is not None and not (isinstance(daily, list) and len(daily) <= 366 and all(n is None or _int(n) for n in daily) and sum(n or 0 for n in daily) == act["prompts"]
+                and sum(n != 0 for n in daily) == act["active_days"]):
+            bad.append("activity.daily")
         _counts({k: act[k] for k in ACTIVITY_KEYS[2:]}, "activity", bad)
 
 
@@ -218,7 +231,8 @@ def _check_estimates(p: dict, bad: list[str]) -> None:
 
 def from_older_build(p: dict) -> bool:
     """A payload.json that an earlier version of this skill left behind: it lacks fields the server now gets."""
-    return isinstance(p, dict) and (not {"totals", "activity", "estimates"} <= set(p) or any(not {"conversations", "usage"} <= set(a) for a in p.get("agents") or []))
+    return isinstance(p, dict) and (not {"totals", "activity", "estimates"} <= set(p) or "daily" not in (p["activity"] or {"daily": None})
+                                    or any(not {"conversations", "usage"} <= set(a) for a in p.get("agents") or []))
 
 
 def validate(p: dict) -> list[str]:
@@ -322,11 +336,11 @@ def _estimated(p: dict) -> list[str]:
         lost = f"Claude Code deletes older conversations, so {e['prompts'] - e['saved_prompts']:,} of the {e['prompts']:,} prompts on record have lost theirs."
     else:
         lost = f"Older conversations are missing for {e['prompts'] - e['saved_prompts']:,} of the {e['prompts']:,} prompts on record."
-    what, checks = ["The type"], p["checks"]
-    if any((a["coverage"] or {}).get("partial") for a in p["agents"]):
+    what, partial = ["The type"], any((a["coverage"] or {}).get("partial") for a in p["agents"])
+    if partial:
         what.append("the agent status")
-    if (checks["checked_share"] or 0) >= 0.5 and checks["batches"] >= 10:  # when the page has a card for it
-        what.append("how changes get checked")
+    if (partial or p["clock"]["window"] == "recent") and sum(p["clock"]["hours"]) >= 100 and p["streaks"]["active_days"] >= 7:  # when the page has a card for it
+        what.append("the power hour")
     said = f"{', '.join(what[:-1])} and {what[-1]} are" if what[1:] else f"{what[0]} is"
     return [lost, "Numbers with a ~ include an estimate for those, from each day's prompts and messages and from the conversations that are left.",
             f"{said} read from the last {recent['days']} days."]
@@ -373,7 +387,7 @@ def preview(p: dict) -> str:
     if act:
         more = "at least " if act["at_least"] else ""
         lines.append(f"- Active days, {_day(act['from'])} to {_day(act['to'])}: {more}{_n(act['active_days'])}, with {_n(act['prompts'])} prompts, a longest "
-                     f"streak of {act['longest_streak']} days and how many days in each month.")
+                     f"streak of {act['longest_streak']} days{', how many prompts on each day' if act.get('daily') else ''} and how many days in each month.")
     if tot:
         more = "at least " if tot["at_least"] else ""
         cd, se, tf = tot["code"], tot["sessions"], tot["fun"]

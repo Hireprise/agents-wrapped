@@ -5,13 +5,13 @@ description: Agent Wrapped, a Spotify-Wrapped-style recap of a developer's year 
 
 # Agent Wrapped
 
-Agent Wrapped reads the developer's agent logs on this machine, counts their year, and puts up a page of up to 13 cards that they can share on LinkedIn. Python scripts do all the counting, so every number is counted, never written by a model, and the same logs always give the same numbers.
+Agent Wrapped reads the developer's agent logs on this machine, counts their year, and puts up a page of up to 14 cards that they can share on LinkedIn. Python scripts do all the counting, so every number is counted, never written by a model, and the same logs always give the same numbers.
 
 **Assume this is a work laptop.** Prompts, code, file names, and project or client names stay on this computer. `AW upload` is the only command that may send anything, and it sends only `payload.json`, whose only free text is up to three short, harmless prompts. Never send, paste or summarise anything else from the logs, in any tool or in your reply, and never run `claude -p "/usage"`: what it prints includes file paths and skill names. If the person isn't sure their company allows sharing usage counts, stop after the build and let them decide.
 
 **Asking for a Wrapped is asking for the page, so do the whole run without questions and report once, at the end.** The page is unlisted: only someone with its link can open it, and the developer can hide any card or delete it.
 
-**What leaves the machine.** Only `payload.json`: counts, dates, names from fixed allowlists (agents, models, languages, commands, tools, a few common first words), and up to three of the developer's short prompts for the quote card, word for word. It never holds code, file paths, project or repo names, branch names or session ids. Nothing else makes a network call. To name the tech stack in the local report, it also reads the dependency files of the projects they worked in (`package.json`, `requirements.txt`, `go.mod` and the like); none of that is uploaded.
+**What leaves the machine.** Only `payload.json`: counts (how many prompts on each day and at each hour among them), dates, names from fixed allowlists (agents, models, languages, commands, tools, a few common first words), and up to three of the developer's short prompts for the quote card, word for word. It never holds code, file paths, project or repo names, branch names or session ids. Nothing else makes a network call. To name the tech stack in the local report, it also reads the dependency files of the projects they worked in (`package.json`, `requirements.txt`, `go.mod` and the like); none of that is uploaded.
 
 Below, `AW` stands for `python "<this skill's folder>/scripts/wrapped.py"` (Python 3.9+, standard library only). Use `python3` if `python` isn't found, or `py` on Windows. Every command prints JSON.
 
@@ -53,7 +53,7 @@ Keep it short:
 - That link can edit or delete the page, so it is only for them. To share, they use the Share button on the page.
 - What was sent: the counts, plus the `quotes` in the upload's answer, word for word, or that no prompts were sent. They can read all of it in the `preview` file.
 - Their title, such as "The Impatient Orchestrator". Use the `title` in the upload's answer, since that one is on the page. If it has none, the page doesn't show the habit yet: give the build's `title`, and say so. When the title is the same as the build's, add the build's `title_line`, word for word.
-- The most surprising of the build's `facts`. Facts are counted on this machine and are not on the page or in the upload.
+- The most surprising of the build's `facts`. Facts are counted on this machine and are not in the upload; of them, the page can show only the quiet hours.
 - The `notes` from the build that matter to them, in a sentence or two: which part of the year each agent counts for, and what the logs no longer held.
 
 **Never pass an estimate off as a count, or 30 days off as a year.** Claude Code deletes conversations after 30 days unless told not to.

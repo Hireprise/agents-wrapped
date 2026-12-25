@@ -171,9 +171,13 @@ def activity(agents: dict, w: dict) -> dict | None:
     days = {local_day(t) for t in times}.union(*(got.get("other_days", set()) for got in agents.values()))
     if not times:
         return None
-    first, busiest = datetime.fromtimestamp(times[0]), max(Counter(local_day(t) for t in times).items(), key=lambda kv: (kv[1], kv[0]))
+    per_day = Counter(local_day(t) for t in times)
+    first, busiest = datetime.fromtimestamp(times[0]), max(per_day.items(), key=lambda kv: (kv[1], kv[0]))
     by_month = Counter(d.month for d in days)
+    span = [min(days) + timedelta(days=n) for n in range((max(days) - min(days)).days + 1)]
     return {"from": min(days).isoformat(), "to": max(days).isoformat(), "prompts": len(times), "active_days": len(days),
+            # A day that only Claude Code's statistics know of has no count: null, never a zero.
+            "daily": [per_day[d] or (None if d in days else 0) for d in span],
             "longest_streak": longest_streak(days),
             "months": [by_month[m] if min(days).month <= m <= w["end_day"].month else None for m in range(1, 13)],
             "busiest_day": {"date": busiest[0].isoformat(), "prompts": busiest[1]},
