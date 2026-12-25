@@ -160,6 +160,7 @@ def title_checks(check):
     check("the title is the strongest habit and the type", habits.title(person("claude-code")),
           {"title": "The Impatient Orchestrator", "title_line": "600 times in the message queue. Couldn't wait for the agent to finish."})
     check("without a queue count the next habit wins", habits.title(person("codex"))["title"], "The No-Days-Off Orchestrator")
+    check("a streak covers every log", habits.title({**person("codex", streak=12), "activity": {"longest_streak": 45}})["title_line"], "45 days in a row.")
     check("too little to tell gives the type alone", habits.title(person("claude-code", prompts=40, streak=5)), {"title": "The Orchestrator", "title_line": None})
     check("stops are compared only with agents that record them", habits.title(person("codex", "cursor", interrupts=90))["title"], "The Interrupting Orchestrator")
     unknown = habits.measure(person("cursor", interrupts=0))

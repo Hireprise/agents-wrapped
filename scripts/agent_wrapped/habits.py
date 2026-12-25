@@ -35,6 +35,8 @@ def measure(p: dict) -> dict[str, tuple]:
     hours, days, fun, prompts = p["clock"]["hours"], p["clock"]["weekdays"], p["fun"], _recent(p, "prompts")
     claude = next((a["year"] for a in p["agents"] if a["agent"] == "claude-code"), {})
     longest, polite = p["sessions"]["longest_minutes"], fun["please"] + fun["thanks"]
+    # an upload's `activity` also holds the days of logs that miss part of the year
+    streak = max(p["streaks"]["longest"], (p.get("activity") or {}).get("longest_streak") or 0)
     words = _share(p["code"]["words_typed"], prompts, 100)
     pace = None if words is None else f"{words:.0f}" if words >= 2 else f"{words:.1f}"
 
@@ -59,7 +61,7 @@ def measure(p: dict) -> dict[str, tuple]:
         "terse": (words, pace),
         "novelist": (words, pace),
         "fresh_start": (_share(fun["clears"], _recent(p, "sessions", CLEARS_RECORDED), 20), fun["clears"]),
-        "unbroken": (p["streaks"]["longest"] or None, p["streaks"]["longest"]),
+        "unbroken": (streak or None, streak),
     }
 
 
