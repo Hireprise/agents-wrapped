@@ -16,7 +16,7 @@ import zlib
 
 from ..engine.pp_codex import _patch_stats
 from ..engine.pp_common import (INSTRUCTION_FILE_RX, MALFORMED, classify_command, clip, count, is_internal, is_scratch,
-                                is_sensitive, parse_ts, patch_counts, weakens, weakens_command)
+                                is_sensitive, parse_ts, patch_counts, weakens, pushes, weakens_command)
 from ..engine.pp_edits import line_change, note_shell_writes
 
 MAX_COMPOSERS = 5000
@@ -147,6 +147,8 @@ def _session(composer: dict, bubbles: list[dict], db_path: str, cutoff: float | 
             code = result.get("exitCode", result.get("exit_code")) if isinstance(result, dict) else None
             ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, ""), "raw_name": name,
                        "err": ev["err"] or (code is not None and str(code) not in ("0", ""))})
+            if pushes(cmd):
+                ev["push"] = True
             if weakens_command(cmd, ev["cls"]):
                 ev["weaken"] = True
             note_shell_writes(ev, cmd)

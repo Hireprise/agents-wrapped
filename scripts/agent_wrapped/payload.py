@@ -11,7 +11,7 @@ from .allowlists import ALLOW, MODEL_SLUG_RX, OPENERS, TYPES, model_label
 from .engine.pp_common import DIMENSIONS, SUBSKILLS
 from .estimate import MARKS, REDIRECTS, WORK, about, estimate
 from .scan import LABELS
-from .stats import activity, agent_block, badges, clock_and_streaks, collect, months, prompts_of, totals, year_times
+from .stats import activity, agent_block, badges, clock_and_streaks, collect, months, prompts_of, quirks, totals, year_times
 
 SCHEMA = "agent-wrapped.v1"
 MAX_BYTES = 16 * 1024
@@ -88,6 +88,7 @@ def build(scan_result: dict, chosen: list[str], labels: dict, card: dict, detail
         # The cards above that only count things reach back past the last 30 days where the logs do.
         "totals": totals([s for a in got for s in got[a]["whole"]], labels, got, w),
         "activity": activity(got, w),
+        "quirks": quirks(sessions),
     }
     # With no older conversation left there are no totals, and the last 30 days are all that was counted.
     counts = {**(payload["totals"] or c), "agents": agents}
@@ -158,6 +159,7 @@ TOTALS_KEYS = ["from", "to", "at_least", "prompts", "active_days", "models", "to
                "redirects", "fun"]
 ESTIMATE_KEYS = ["from", "to", "counted", "prompts", "saved_prompts", "active_minutes", "subagents", "lines_added", "lines_removed",
                  "files_touched", "words_typed", "output_tokens", "tokens", "redirects", "fun"]
+QUIRK_KEYS = ["waiting", "lowercase", "trailing_dots", "chat_switches", "resumed_chats", "one_more", "replies", "reply_seconds", "pushes", "late_pushes"]
 ACTIVITY_KEYS = ["from", "to", "prompts", "active_days", "daily", "longest_streak", "months", "busiest_day", "first_prompt", "at_least"]
 
 
@@ -231,7 +233,7 @@ def _check_estimates(p: dict, bad: list[str]) -> None:
 
 def from_older_build(p: dict) -> bool:
     """A payload.json that an earlier version of this skill left behind: it lacks fields the server now gets."""
-    return isinstance(p, dict) and (not {"totals", "activity", "estimates"} <= set(p) or "daily" not in (p["activity"] or {"daily": None})
+    return isinstance(p, dict) and (not {"totals", "activity", "estimates", "quirks"} <= set(p) or "daily" not in (p["activity"] or {"daily": None})
                                     or any(not {"conversations", "usage"} <= set(a) for a in p.get("agents") or []))
 
 
@@ -241,7 +243,7 @@ def validate(p: dict) -> list[str]:
         return ["This build was made by an older Agent Wrapped. Run build again."]
     top = ["schema", "client", "display_name", "generated_at", "year", "tz_offset_minutes", "windows", "agents", "months", "type",
            "badges", "models", "tokens", "code", "clock", "streaks", "sessions", "languages", "toolbelt", "redirects", "fun",
-           "checks", "integrity", "fluency", "quotes", "totals", "activity", "estimates"]
+           "checks", "integrity", "fluency", "quotes", "totals", "activity", "estimates", "quirks"]
     if not _keys(p, top, "payload", bad):
         return bad
     if p["schema"] != SCHEMA:
@@ -276,6 +278,8 @@ def validate(p: dict) -> list[str]:
     _check_counted(p, "", bad)
     _check_history(p, bad)
     _check_estimates(p, bad)
+    if p["quirks"] is not None and _keys(p["quirks"], QUIRK_KEYS, "quirks", bad):
+        bad += [f"quirks.{k}" for k, v in p["quirks"].items() if not (_int(v) or (k == "reply_seconds" and v is None))]
     if len(p["clock"]["hours"]) != 24 or len(p["clock"]["weekdays"]) != 7 or sum(p["clock"]["hours"]) != sum(p["clock"]["weekdays"]):
         bad.append("clock")
     if not _share(p["checks"]["checked_share"]) or not _share(p["integrity"]["confidence"]):
@@ -344,6 +348,12 @@ def _estimated(p: dict) -> list[str]:
     said = f"{', '.join(what[:-1])} and {what[-1]} are" if what[1:] else f"{what[0]} is"
     return [lost, "Numbers with a ~ include an estimate for those, from each day's prompts and messages and from the conversations that are left.",
             f"{said} read from the last {recent['days']} days."]
+
+
+def quirks_note(p: dict) -> str | None:
+    if p["quirks"] is None:
+        return "How you prompt could not be counted from these logs, so the word in your title was picked without it."
+    return None
 
 
 def history_notes(p: dict) -> list[str]:
@@ -461,6 +471,12 @@ def preview(p: dict) -> str:
             f"{_n(f['projects'])} projects (a count, not names)", f"{_n(f['it_works'])} \"it works\" moments", f"{_n(f['questions'])} questions",
             f"{_n(f.get('absolutely_right'))} \"absolutely right\" replies from the agent", f"{_n(f.get('shouts'))} prompts in capitals"]
     lines.append("- Fun facts: " + ", ".join(fun) + ".")
+    q = p.get("quirks")
+    if q:
+        pace = f", half of your {_n(q['replies'])} replies within {q['reply_seconds']} seconds" if q["reply_seconds"] is not None else ""
+        lines.append(f"- How you prompt, for the word in your title: {_n(q['waiting'])} messages sent while the agent was still working, {_n(q['lowercase'])} without a "
+                     f"capital letter, {_n(q['trailing_dots'])} ending in dots, {_n(q['one_more'])} starting with \"also\" or \"one more\", {_n(q['chat_switches'])} sent to another chat "
+                     f"than the last, {_n(q['resumed_chats'])} chats picked up again on another day{pace}, and {_n(q['pushes'])} git pushes, {_n(q['late_pushes'])} of them late at night.")
     if p["checks"]["checked_share"] is not None:
         lines.append(f"- Checking: you tested, built or reviewed after {round(100 * p['checks']['checked_share'])}% of the AI's edit batches.")
     if p["fluency"]:

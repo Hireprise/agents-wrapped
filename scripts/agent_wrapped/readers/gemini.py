@@ -11,7 +11,7 @@ import re
 import zlib
 
 from ..engine.pp_common import (INSTRUCTION_FILE_RX, MALFORMED, classify_command, clip, count, is_internal, is_scratch,
-                                is_sensitive, parse_ts, runs, weakens_command)
+                                is_sensitive, parse_ts, runs, pushes, weakens_command)
 from ..engine.pp_edits import line_change, note_shell_writes
 
 IGNORED_PREFIXES = ("/", "?", "<session_context>", "<hook_context>")
@@ -129,6 +129,8 @@ def _tool_event(tc: dict, t, cwd: str) -> dict:
     if name == "run_shell_command":
         cmd = str(args.get("command") or "")
         ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, cwd)})
+        if pushes(cmd):
+            ev["push"] = True
         if weakens_command(cmd, ev["cls"]):
             ev["weaken"] = True
         note_shell_writes(ev, cmd, cwd)

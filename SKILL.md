@@ -11,7 +11,7 @@ Agent Wrapped reads the developer's agent logs on this machine, counts their yea
 
 **Asking for a Wrapped is asking for the page, so do the whole run without questions and report once, at the end.** The page is unlisted: only someone with its link can open it, and the developer can hide any card or delete it.
 
-**What leaves the machine.** Only `payload.json`: counts (how many prompts on each day and at each hour among them), dates, names from fixed allowlists (agents, models, languages, commands, tools, a few common first words), and up to three of the developer's short prompts for the quote card, word for word. It never holds code, file paths, project or repo names, branch names or session ids. Nothing else makes a network call. To name the tech stack in the local report, it also reads the dependency files of the projects they worked in (`package.json`, `requirements.txt`, `go.mod` and the like); none of that is uploaded.
+**What leaves the machine.** Only `payload.json`: counts (how many prompts on each day and at each hour among them, and small habits such as prompts without a capital letter, the usual time to reply and git pushes late at night), dates, names from fixed allowlists (agents, models, languages, commands, tools, a few common first words), and up to three of the developer's short prompts for the quote card, word for word. It never holds code, file paths, project or repo names, branch names or session ids. Nothing else makes a network call. To name the tech stack in the local report, it also reads the dependency files of the projects they worked in (`package.json`, `requirements.txt`, `go.mod` and the like); none of that is uploaded.
 
 Below, `AW` stands for `python "<this skill's folder>/scripts/wrapped.py"` (Python 3.9+, standard library only). Use `python3` if `python` isn't found, or `py` on Windows. Every command prints JSON.
 
@@ -52,7 +52,7 @@ Keep it short:
 - Their link: `owner_url`, whole, with everything after the `#`. It is open in their browser already. It starts with a Google sign-in, which saves the cards to them so they aren't lost, then asks what name to show on the cards.
 - That link can edit or delete the page, so it is only for them. To share, they use the Share button on the page.
 - What was sent: the counts, plus the `quotes` in the upload's answer, word for word, or that no prompts were sent. They can read all of it in the `preview` file.
-- Their title, such as "The Impatient Orchestrator". Use the `title` in the upload's answer, since that one is on the page. If it has none, the page doesn't show the habit yet: give the build's `title`, and say so. When the title is the same as the build's, add the build's `title_line`, word for word.
+- Their title, such as "The Impatient Orchestrator". Use the `title` in the upload's answer, since that one is on the page; if it has none, give the build's `title`. When the title is the same as the build's, add the build's `title_line`, word for word, unless it is null.
 - The most surprising of the build's `facts`. Facts are counted on this machine and are not in the upload; of them, the page can show only the quiet hours.
 - The `notes` from the build that matter to them, in a sentence or two: which part of the year each agent counts for, and what the logs no longer held.
 
@@ -100,4 +100,4 @@ Each backs up `settings.json` first. Give the backup path.
 
 ## The types
 
-The type is read from how they work, never graded: The Orchestrator, The Architect, The Pair Programmer, The Reviewer, The Investigator, The Delegator and The Vibe Coder. Everyone gets the nearest one, and a second when it is close. The word in front of it in the title is a habit, such as Impatient: the one of 15 numbers that is furthest past its cut-off. If none gets there, the title is the type alone. With `thin` history or a low `fit`, say it is the nearest match so far. Describe the work, not the person, and never present the type or the fluency profile as a verdict on their ability.
+The type is read from how they work, never graded: The Orchestrator, The Architect, The Pair Programmer, The Reviewer, The Investigator, The Delegator and The Vibe Coder. Everyone gets the nearest one, and a second when it is close. The word in front of it in the title is a habit, such as Impatient: the one of 30 numbers that is furthest from a typical developer's. If none stands out, it is the hour they prompt most, as in "The 4 PM Orchestrator", so everyone has one. An updated page keeps its habit while the numbers still support it. With `thin` history or a low `fit`, say it is the nearest match so far. Describe the work, not the person, and never present the type or the fluency profile as a verdict on their ability.

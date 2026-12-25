@@ -14,7 +14,7 @@ Your agent counts your year from the logs already on your machine and puts up an
 
 One file, `payload.json`, about 3 to 8 KB:
 
-- Counts, dates, and names from fixed lists (agents, models, languages, commands and tools). The counts include how many prompts you sent on each day and at each hour.
+- Counts, dates, and names from fixed lists (agents, models, languages, commands and tools). The counts include how many prompts you sent on each day and at each hour, and how you prompt: how many prompts were sent while the agent was still working, have no capital letter, end in dots or start with "also", how fast you reply, how often you switch chats or pick one up again on another day, and how many git pushes you made and how many late at night.
 - Up to three of your own short prompts for the quote card, picked by your agent. It is only offered prompts of up to 80 characters in which every word is on a list of ordinary words (`scripts/agent_wrapped/plain_words.py`), which leaves out the names of clients, projects and people unless a name is itself such a word. Prompts with a link, email, path, code, an amount or a number of three digits or more are left out too.
 
 It never holds code, file paths, project or repo names, branch names or session ids, so it is made to be safe on a work laptop. If your company has rules about sharing usage counts, check them first. To check it before it goes, add "show me before you send it" to the prompt.
@@ -83,4 +83,4 @@ Everything it writes goes under `~/.agent-wrapped/`. `out/report/report.html` is
 
 ## How the type is read
 
-By counting how you work, not by grading you. `references/scoring.md` has the rules. The word in front of the type, as in "The Impatient Orchestrator", is your strongest habit: the one of 15 numbers furthest past its cut-off. `scripts/agent_wrapped/contract/types.json` lists them. The scoring engine is a fork of Pairprint (MIT).
+By counting how you work, not by grading you. `references/scoring.md` has the rules. The word in front of the type, as in "The Impatient Orchestrator", is your strongest habit: the one of 30 numbers furthest from a typical developer's. If none stands out, it is the hour you prompt most, as in "The 4 PM Orchestrator". `scripts/agent_wrapped/contract/types.json` lists them. The scoring engine is a fork of Pairprint (MIT).

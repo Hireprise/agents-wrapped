@@ -11,7 +11,7 @@ from datetime import datetime
 
 from .pp_common import (BUILTIN_COMMANDS, EDIT_TOOLS, INSTRUCTION_FILE_RX, MALFORMED, PARALLEL_TOOLS, SHELL_TOOLS,
                         UI_CHECK_TOOL_RX, classify_command, clip, count, is_internal, is_scratch, is_sensitive,
-                        parse_ts, patch_counts, runs, weakens, weakens_command)
+                        parse_ts, patch_counts, runs, weakens, pushes, weakens_command)
 from .pp_edits import line_change, note_shell_writes
 
 INJECT_RX = re.compile(r"<(system-reminder|browser_instruction|ide_selection|ide_opened_file|ide_diagnostics|user-prompt-submit-hook|local-command-caveat|command-message|command-name|command-args|local-command-stdout)>.*?</\1>", re.S)
@@ -164,6 +164,8 @@ def _tool_event(t, block, cwd):
         cmd = str(inp.get("command") or "")
         ev["cmd"] = clip(cmd, 300)
         ev["cls"] = classify_command(cmd, cwd)
+        if pushes(cmd):
+            ev["push"] = True
         if weakens_command(cmd, ev["cls"]):
             ev["weaken"] = True
         note_shell_writes(ev, cmd, cwd)
@@ -332,12 +334,12 @@ def read_session(path: str, cutoff: float | None = None, usage: dict | None = No
     pending_bash = None
     session["absolutely_right"] = 0
 
-    def human(t, text, via, raw="", imgs=0, cmd=None, att_file=False, asked=""):
+    def human(t, text, via, raw="", imgs=0, cmd=None, att_file=False, asked="", waited=False):
         # an answer replies to the agent's question, which is the agent's words
         events.append({"k": "human", "t": t, "id": f"{sid[:8]}{zlib.crc32(path.encode()) & 0xffff:04x}-{row_no:05d}", "via": via, "text": text.strip(),
                        "sel": "<ide_selection>" in raw, "open_file": "<ide_opened_file>" in raw, "img": imgs,
                        "att_file": att_file, "cmd": cmd, "mode": mode, "prev_agent": clip((asked or last_agent_text)[-600:], 600),
-                       "since_agent": (t - last_agent_t) if (t and last_agent_t) else None})
+                       "since_agent": (t - last_agent_t) if (t and last_agent_t) else None, "waited": waited})
         shell_since_human.clear()
 
     mark, right, copied = 0, 0, False
@@ -448,7 +450,8 @@ def read_session(path: str, cutoff: float | None = None, usage: dict | None = No
             clean = INJECT_RX.sub("", raw).strip()
             if not clean and not imgs and "<ide_selection>" not in raw:
                 continue
-            human(t, clean, "prompt", raw=raw, imgs=imgs)
+            # typed while the agent worked, and sent once it was done; one it read mid-task is a queued_command below
+            human(t, clean, "prompt", raw=raw, imgs=imgs, waited=e.get("promptSource") == "queued")
         elif typ == "attachment":
             a = e.get("attachment") or {}
             at = a.get("type")

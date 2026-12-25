@@ -10,9 +10,12 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from datetime import datetime
 
-from .. import habits
+from .. import api, habits
 from ..readers import opencode
+from ..stats import marks, no_capitals, project_of, quirks
+from .pp_common import pushes
 from . import pp_claude  # noqa: E402
 from . import pp_labels  # noqa: E402
 from . import pp_profile  # noqa: E402
@@ -149,23 +152,96 @@ def labels_for(sessions):
 
 def title_checks(check):
     """Titles from made-up counts. A count that an agent doesn't record must not read as a zero."""
-    def person(*agents, primary="orchestrator", prompts=1000, streak=33, questions=350, interrupts=60):
+    def person(*agents, primary="orchestrator", prompts=1000, streak=33, questions=220, interrupts=30, waiting=None):
         each = prompts // len(agents)
-        return {"type": {"primary": primary}, "clock": {"hours": [0] * 9 + [prompts // 10] * 10 + [0] * 5, "weekdays": [prompts // 5] * 5 + [0, 0]},
+        return {"type": {"primary": primary}, "clock": {"hours": [0] * 9 + [prompts // 20] * 2 + [prompts // 10] * 3 + [prompts // 5] + [prompts // 10] * 4 + [0] * 5, "weekdays": [prompts // 5] * 5 + [0, 0]},
                 "agents": [{"agent": a, "recent": {"prompts": each, "sessions": 50},
                             "year": {"prompts": each, "queued_messages": each * 6 // 10 if a == "claude-code" else None}} for a in agents],
-                "code": {"words_typed": prompts * 17}, "streaks": {"longest": streak}, "sessions": {"longest_minutes": 300},
-                "redirects": {"interrupts": interrupts}, "fun": {"please": 3, "thanks": 1, "shouts": 0, "questions": questions, "clears": 20}}
+                "code": {"words_typed": prompts * 22, "lines_added": 9000, "lines_removed": 1800}, "streaks": {"longest": streak, "active_days": streak},
+                "sessions": {"longest_minutes": 300}, "redirects": {"interrupts": interrupts, "rejections": 20, "corrections": 30},
+                "fun": {"please": 3, "thanks": 1, "shouts": 0, "questions": questions, "clears": 20, "projects": 8, "opener": None},
+                "quirks": None if waiting is None else {"waiting": waiting}}
 
-    check("the title is the strongest habit and the type", habits.title(person("claude-code")),
-          {"title": "The Impatient Orchestrator", "title_line": "600 times in the message queue. Couldn't wait for the agent to finish."})
-    check("without a queue count the next habit wins", habits.title(person("codex"))["title"], "The No-Days-Off Orchestrator")
-    check("a streak covers every log", habits.title({**person("codex", streak=12), "activity": {"longest_streak": 45}})["title_line"], "45 days in a row.")
-    check("too little to tell gives the type alone", habits.title(person("claude-code", prompts=40, streak=5)), {"title": "The Orchestrator", "title_line": None})
+    check("the title is the strongest habit and the type", habits.title(person("claude-code", waiting=140)),
+          {"title": "The Impatient Orchestrator", "title_line": "14% of messages sent while the agent was still working. Couldn't wait."})
+    check("Claude Code's own queue counter makes nobody Impatient", habits.title(person("claude-code"))["title"], "The No-Days-Off Orchestrator")
+    check("a streak covers every log", habits.title({**person("codex", streak=12), "activity": {"longest_streak": 45, "prompts": 1000, "active_days": 45, "busiest_day": {"prompts": 40}}})["title_line"], "45 days in a row.")
+    check("too little to tell gives the busiest hour", habits.title(person("claude-code", prompts=40, streak=5)),
+          {"title": "The 2 PM Orchestrator", "title_line": "Busiest hour of the day: 2 PM."})
+    check("numbers that can't be read give it too", habits.title({**person("claude-code"), "fun": None})["title"], "The 2 PM Orchestrator")
+    check("no prompt at all still gives a title", habits.title({"type": {"primary": "reviewer"}}), {"title": "The One-of-a-Kind Reviewer", "title_line": None})
     check("stops are compared only with agents that record them", habits.title(person("codex", "cursor", interrupts=90))["title"], "The Interrupting Orchestrator")
     unknown = habits.measure(person("cursor", interrupts=0))
-    check("a count that isn't recorded is unknown, not zero", [unknown[k][0] for k in ("trigger_happy", "fresh_start", "impatient")], [None] * 3)
-    check("an Investigator is never Curious", habits.title(person("codex", primary="investigator", questions=900, streak=5))["title"], "The Investigator")
+    check("a count that isn't recorded is unknown, not zero", [unknown[k][0] for k in ("trigger_happy", "easy_going", "fresh_start", "impatient")], [None] * 4)
+    check("an Investigator is never Curious", habits.title(person("codex", primary="investigator", questions=900, streak=5))["title"], "The 2 PM Investigator")
+
+
+def quirk_checks(check, folder):
+    """How they prompt, from a made-up chat: a message read mid-task and one sent once the agent was done both waited, and
+    the agent's own notices are nobody's."""
+    g = Log("dddddddd-quirks")
+    g.human("Add a dark mode to the settings page", dt=60)
+    g.say("Done.")
+    g.human("also make the header smaller...", dt=20)
+    g.rows.append({**g.rows[-1], "uuid": "n1", "type": "attachment", "message": None,
+                   "attachment": {"type": "queued_command", "prompt": "one more thing, the footer too", "origin": {"kind": "human"}}})
+    g.rows.append({**g.rows[-1], "uuid": "n2", "attachment": {"type": "queued_command", "prompt": "<task-notification>", "origin": {"kind": "task-notification"}}})
+    g.say("Done.")
+    g.human("Now ship it", dt=5)
+    g.rows[-1].update(promptSource="queued", origin={"kind": "human"})
+    g.tool("p1", "Bash", {"command": "git -C shop push origin main"})
+    g.result("p1", "ok")
+    got = quirks([pp_claude.read_session(g.dump(folder))])
+    check("how they prompt", {k: got[k] for k in ("waiting", "lowercase", "trailing_dots", "one_more", "chat_switches", "replies", "reply_seconds", "pushes")},
+          {"waiting": 2, "lowercase": 2, "trailing_dots": 1, "one_more": 2, "chat_switches": 0, "replies": 1, "reply_seconds": 20, "pushes": 1})
+    check("a script without capitals isn't lowercase", [no_capitals(t) for t in ("make it look better", "Make it look better", "\u5e2e\u6211\u4fee\u590d\u8fd9\u4e2a\u767b\u5f55\u9875\u9762", "ok")], [True, False, False, False])
+    check("a script without spaces has its words counted", [marks(t)[2] for t in ("fix the login page", "\u5e2e\u6211\u4fee\u590d\u767b\u5f55\u9875\u9762\uff0c\u7136\u540e run tests")], [4, 7])
+    check("manners count in other languages", [marks(t)[0] for t in ("gracias, por favor sigue", "\u8c22\u8c22", "\u4fee\u590d\u8fd9\u4e2a\u8bf7\u6c42", "\u0927\u0928\u094d\u092f\u0935\u093e\u0926", "Danke!", "\uac10\uc0ac \ub85c\uadf8 \ucd94\uac00", "\u4e3a\u4ec0\u4e48\uff1f")],
+          [["please", "thanks"], ["thanks"], [], ["thanks"], ["thanks"], [], ["questions"]])
+    check("thanks count wherever they are said", [t for t in ("tack!", "kiitos", "\u0e02\u0e2d\u0e1a\u0e04\u0e38\u0e13\u0e04\u0e23\u0e31\u0e1a", "\u0634\u0643\u0631\u064b\u0627", "nice, ty", "TY so much") if "thanks" not in marks(t)[0]], [])
+    check("a word that only looks like thanks doesn't", [t for t in ("ty to zr\u00f3b", "rename field.ty", "(ident, ty)", "tack on a footer") if "thanks" in marks(t)[0]], [])
+    check("a Thai word is longer than a Chinese one", marks("\u0e0a\u0e48\u0e27\u0e22\u0e41\u0e01\u0e49\u0e44\u0e02\u0e2b\u0e19\u0e49\u0e32\u0e40\u0e02\u0e49\u0e32\u0e2a\u0e39\u0e48\u0e23\u0e30\u0e1a\u0e1a\u0e43\u0e2b\u0e49\u0e2b\u0e19\u0e48\u0e2d\u0e22")[2], 7)
+    check("a push after a long commit message is seen", [pushes(c) for c in ("git commit -m '" + "x " * 400 + "' && git push", "git stash push", "rg 'git push' docs", "cat > d.sh <<'EOF'\ngit push\nEOF", "GIT_SSH=ssh git -C 'my shop' push")], [True, False, False, False, True])
+
+    def day(*hours, push=None):
+        """A chat with a prompt at each of these hours, counted from the start of a day, each answering the agent at once."""
+        start = datetime(2026, 12, 1).timestamp()
+        return {"events": [{"k": "human", "via": "prompt", "text": "go on", "t": start + h * 3600, "since_agent": 10} for h in hours]
+                + [{"k": "tool", "name": "Bash", "push": True, "t": start + h * 3600} for h in push or ()]}
+
+    evening, again = day(20, 21, 22, 23, 24.2, 24.5, push=(21, 23, 24.5)), day(10, 34)
+    got = quirks([evening, again])
+    check("an evening past midnight is one sitting, the next morning is not", [quirks([evening])["resumed_chats"], got["resumed_chats"]], [0, 1])
+    check("pushes from 10 PM on are late", [got["pushes"], got["late_pushes"]], [3, 2])
+    repo = os.path.join(folder, "Shop")
+    for d in (".git", "web", os.path.join(".claude", "worktrees", "a")):
+        os.makedirs(os.path.join(repo, d))
+    os.makedirs(os.path.join(folder, "wt"))
+    with open(os.path.join(folder, "wt", ".git"), "w", encoding="utf-8") as fh:
+        fh.write("gitdir: " + repo.replace("\\", "/") + "/.git/worktrees/wt\n")
+    places = [repo, os.path.join(repo, "web"), os.path.join(repo, ".claude", "worktrees", "a"), os.path.join(folder, "wt")]
+    check("one repo is one project, worktrees and folders in it included", len({project_of(d) for d in places}), 1)
+    check("folders that are gone are told apart", len({project_of(d) for d in ("/gone/a", "/gone/b", "/gone/b/.claude/worktrees/x", "/Gone/B/")}), 2)
+    slow = day(*range(9, 19))
+    for ev in slow["events"][3:]:
+        ev["since_agent"] = 7200
+    check("slow replies count too", [quirks([s])["reply_seconds"] for s in (evening, slow)], [10, None])
+    check("odd logs cost the quirks, not the page", quirks([{"events": [{"k": "human", "via": "prompt", "t": "yesterday"}, {"k": "human", "via": "prompt", "t": 1.0}]}]), None)
+    sent = []
+
+    def server(method, path, body=None, key=None):
+        sent.append("quirks" in body)
+        if "quirks" in body:
+            raise api.ApiError(422, "invalid_payload", "The upload is not in the expected shape.", fields=["quirks"])
+        return {"slug": "s"}
+
+    real, api._call = api._call, server
+    try:
+        for q in ({"waiting": 1}, None):
+            sent.clear()
+            check("a server that doesn't know the quirks gets the rest", (api.create({"quirks": q, "year": 2026}), sent), ({"slug": "s"}, [True, False]))
+    finally:
+        api._call = real
 
 
 def opencode_db(path, upgraded):
@@ -283,6 +359,7 @@ def run() -> dict:
         check("thanks is other", pp_labels.pattern_label({"text": "thanks!"}, False)["type"], "other")
         title_checks(check)
         opencode_checks(check, tmp)
+        quirk_checks(check, tmp)
         pat = pp_labels.pattern_labels([sa, sb])
         typed = [pat[ev["id"]]["type"] for ev in ha]
         results.append(f"INFO pattern labels for Task A turns: {typed}")

@@ -25,7 +25,7 @@ from collections import Counter
 from ..engine.pp_claude import ABSOLUTELY_RIGHT_RX, add_subagent_edits, instruction_file
 from ..engine.pp_common import (INSTRUCTION_FILE_RX, MALFORMED, UI_CHECK_TOOL_RX, classify_command, clip, count,
                                 is_internal, is_scratch, is_sensitive, parse_ts, patch_counts, runs, weakens,
-                                weakens_command)
+                                pushes, weakens_command)
 from ..engine.pp_edits import line_change, note_shell_writes
 
 REJECTED = "The user rejected permission to use this specific tool call"
@@ -202,6 +202,8 @@ def _tool_event(p: dict, t: float | None, cwd: str, known: dict[str, str]) -> di
         cmd, folder = str(inp.get("command") or ""), str(inp.get("workdir") or cwd)
         ev.update({"name": "Bash", "cmd": clip(cmd, 300), "cls": classify_command(cmd, folder)})
         ev["err"] = ev["err"] or meta.get("exit") not in (0, None)
+        if pushes(cmd):
+            ev["push"] = True
         if weakens_command(cmd, ev["cls"]):
             ev["weaken"] = True
         note_shell_writes(ev, cmd, folder)
