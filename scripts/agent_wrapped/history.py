@@ -59,9 +59,24 @@ def hook_command() -> str:
 
 
 def _has_hook(data: dict) -> bool:
-    for group in (data.get("hooks") or {}).get("SessionEnd") or []:
-        for h in group.get("hooks") or [] if isinstance(group, dict) else []:
-            if isinstance(h, dict) and HOOK_MARK in str(h.get("command") or "") and "ledger-append" in str(h.get("command") or ""):
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+
+    groups = hooks.get("SessionEnd")
+    if not isinstance(groups, list):
+        return False
+
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        entries = group.get("hooks")
+        if not isinstance(entries, list):
+            continue
+        for hook in entries:
+            if (isinstance(hook, dict)
+                    and HOOK_MARK in str(hook.get("command") or "")
+                    and "ledger-append" in str(hook.get("command") or "")):
                 return True
     return False
 
