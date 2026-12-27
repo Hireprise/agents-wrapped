@@ -27,8 +27,7 @@ def analyze(scan_result: dict, chosen: list[str], model_labels: dict | None = No
     card, detail = pp_profile.build(sessions, tasks, label_stats)
     prompts = sum(len(prompts_of(s)) for s in sessions)
     persona = pick_type(detail, prompts, len(tasks), "sharpened" if model else "patterns", runs_a_team(sessions))
-    fluency = fluency_block(card) if model else None
-    payload = build(scan_result, chosen, labels, card, detail, tasks, persona, display_name, fluency)
+    payload = build(scan_result, chosen, labels, card, detail, tasks, persona, display_name, fluency_block(card))
     return {"payload": payload, "problems": validate(payload), "card": card, "detail": detail, "tasks": tasks,
             "persona": persona, "sessions": sessions, "labels": label_stats}
 

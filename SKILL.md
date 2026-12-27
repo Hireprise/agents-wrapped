@@ -11,7 +11,7 @@ Agent Wrapped reads the developer's agent logs on this machine, counts their yea
 
 **Asking for a Wrapped is asking for the page, so do the whole run without questions and report once, at the end.** The page is unlisted: only someone with its link can open it, and the developer can hide any card or delete it.
 
-**What leaves the machine.** Only `payload.json`: counts (how many prompts on each day and at each hour among them, and small habits such as prompts without a capital letter, the usual time to reply and git pushes late at night), dates, names from fixed allowlists (agents, models, languages, commands, tools, a few common first words), and up to three of the developer's short prompts for the quote card, word for word. It never holds code, file paths, project or repo names, branch names or session ids. Nothing else makes a network call. To name the tech stack in the local report, it also reads the dependency files of the projects they worked in (`package.json`, `requirements.txt`, `go.mod` and the like); none of that is uploaded.
+**What leaves the machine.** Only `payload.json`: counts (how many prompts on each day and at each hour among them, and small habits such as prompts without a capital letter, the usual time to reply and git pushes late at night), dates, names from fixed allowlists (agents, models, languages, commands, tools, a few common first words), a private AI-fluency score (a level and eight skill scores, never shown on the page), and up to three of the developer's short prompts for the quote card, word for word. It never holds code, file paths, project or repo names, branch names or session ids. Nothing else makes a network call. To name the tech stack in the local report, it also reads the dependency files of the projects they worked in (`package.json`, `requirements.txt`, `go.mod` and the like); none of that is uploaded.
 
 Below, `AW` stands for `python "<this skill's folder>/scripts/wrapped.py"` (Python 3.9+, standard library only). Use `python3` if `python` isn't found, or `py` on Windows. Every command prints JSON.
 
@@ -51,7 +51,7 @@ Keep it short:
 
 - Their link: `owner_url`, whole, with everything after the `#`. It is open in their browser already. It starts with a Google sign-in, which saves the cards to them so they aren't lost, then asks what name to show on the cards.
 - That link can edit or delete the page, so it is only for them. To share, they use the Share button on the page.
-- What was sent: the counts, plus the `quotes` in the upload's answer, word for word, or that no prompts were sent. They can read all of it in the `preview` file.
+- What was sent: the counts, the private AI-fluency score, which never shows on the page, plus the `quotes` in the upload's answer, word for word, or that no prompts were sent. They can read all of it in the `preview` file.
 - Their title, such as "The Impatient Orchestrator". Use the `title` in the upload's answer, since that one is on the page; if it has none, give the build's `title`. When the title is the same as the build's, add the build's `title_line`, word for word, unless it is null.
 - The most surprising of the build's `facts`. Facts are counted on this machine and are not in the upload; of them, the page can show only the quiet hours.
 - The `notes` from the build that matter to them, in a sentence or two: which part of the year each agent counts for, and what the logs no longer held.
@@ -76,7 +76,7 @@ Don't quote other prompts, `report.html` or the label batches in the chat, and d
 
 ### "Sharpen my type"
 
-The type is read from patterns. Sharpen labels a sample of about 100 of their turns with the model running this conversation, which firms up the type and adds a private AI-fluency profile (a level and eight scores) that no public page shows.
+The type is read from patterns. Sharpen labels a sample of about 100 of their turns with the model running this conversation, which firms up the type and the private AI-fluency score (a level and eight skill scores) that no public page shows.
 
 ```bash
 AW sharpen prepare
@@ -87,7 +87,7 @@ Read `references/labelling.md` first. It defines the turn types, the checks and 
 - **If you can start subagents**, label the batches in parallel, one subagent per batch, all started in the same turn, with this brief: "Label the turns in `<batch path>` by following `<this skill's folder>/references/labelling.md` exactly. Write only the JSON it specifies to `<label_output_dir>/<same file name>`. Don't run other tools or open the person's files. Reply with just the number of turns labelled."
 - **Otherwise**, label them yourself, one batch at a time.
 
-Check with `AW sharpen status`: redo any batch in `missing`, and fix anything in `problems`. Then run `AW build --sharpened` and `AW upload`. Tell them the type, whether it changed, and that the private profile went with it.
+Check with `AW sharpen status`: redo any batch in `missing`, and fix anything in `problems`. Then run `AW build --sharpened` and `AW upload`. Tell them the type, whether it changed, and that the firmer AI-fluency score went with it, still private.
 
 ### "Keep my full history" (Claude Code only)
 

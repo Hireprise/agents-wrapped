@@ -9,6 +9,7 @@ from datetime import date, datetime, timezone
 from . import __version__, quotes
 from .allowlists import ALLOW, MODEL_SLUG_RX, OPENERS, TYPES, model_label
 from .engine.pp_common import DIMENSIONS, SUBSKILLS
+from .engine.pp_profile import LEVEL_NAMES
 from .estimate import MARKS, REDIRECTS, WORK, about, estimate
 from .scan import LABELS
 from .stats import activity, agent_block, badges, clock_and_streaks, collect, months, prompts_of, quirks, totals, year_times
@@ -108,12 +109,14 @@ def leave_room(p: dict) -> None:
 
 
 def fluency_block(card: dict) -> dict | None:
-    """The private AI-fluency profile, sent only after Sharpen; no public page ever shows it."""
+    """The private AI-fluency scores, sent on every run; no public page ever shows them. They are read from patterns until
+    Sharpen labels turns. None only when no task is big enough to read a level from."""
     lv = card.get("level") or {}
-    if not lv.get("value"):
+    value = lv.get("value") or lv.get("early")
+    if not value:
         return None
-    dims = card["dimensions"]
-    return {"level": min(4, int(lv["value"])), "level_name": lv.get("name"),
+    dims, level = card["dimensions"], min(4, int(value))
+    return {"level": level, "level_name": LEVEL_NAMES[level],
             "dimensions": {d: dims[d]["score"] for d in DIMENSIONS},
             "subskills": {k: card["subskills"].get(k) for k in SUBSKILLS},
             "confidence": {d: dims[d]["confidence"] for d in DIMENSIONS},
@@ -231,6 +234,20 @@ def _check_estimates(p: dict, bad: list[str]) -> None:
             bad.append("estimates.fun.opener")
 
 
+def _scores(obj, keys, hi):
+    return isinstance(obj, dict) and set(obj) == set(keys) and all(
+        v is None or (isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= hi) for v in obj.values())
+
+
+def _fluency(f) -> bool:
+    return (isinstance(f, dict) and set(f) == {"level", "level_name", "dimensions", "subskills", "confidence", "labelled_share"}
+            and _int(f["level"], 1, 4) and f["level_name"] == LEVEL_NAMES[f["level"]]
+            and _scores(f["dimensions"], DIMENSIONS, 100) and _scores(f["subskills"], SUBSKILLS, 4)
+            and isinstance(f["confidence"], dict) and set(f["confidence"]) == set(DIMENSIONS)
+            and all(v in (None, "low", "medium", "high") for v in f["confidence"].values())
+            and f["labelled_share"] is not None and _share(f["labelled_share"]))
+
+
 def from_older_build(p: dict) -> bool:
     """A payload.json that an earlier version of this skill left behind: it lacks fields the server now gets."""
     return isinstance(p, dict) and (not {"totals", "activity", "estimates", "quirks"} <= set(p) or "daily" not in (p["activity"] or {"daily": None})
@@ -293,6 +310,8 @@ def validate(p: dict) -> list[str]:
             bad.append(where)
     if not isinstance(p["quotes"], list) or len(p["quotes"]) > quotes.MAX_QUOTES or not all(quotes.valid(q) for q in p["quotes"]):
         bad.append("quotes")
+    if p["fluency"] is not None and not _fluency(p["fluency"]):
+        bad.append("fluency")
     if len(json.dumps(p).encode()) > MAX_BYTES:
         bad.append("size")
     return bad
@@ -480,7 +499,10 @@ def preview(p: dict) -> str:
     if p["checks"]["checked_share"] is not None:
         lines.append(f"- Checking: you tested, built or reviewed after {round(100 * p['checks']['checked_share'])}% of the AI's edit batches.")
     if p["fluency"]:
-        lines.append(f"- AI-fluency profile (private, never on a public page): level {p['fluency']['level']} and eight dimension scores.")
+        fl = p["fluency"]
+        lines.append(f"- AI-fluency scores (private, never shown on your page): level {fl['level']} of 4, {fl['level_name']}; "
+                     + ", ".join(f"{d} {'n/a' if v is None else round(v)}" for d, v in fl["dimensions"].items())
+                     + (" (out of 100, a rough read from patterns)." if not fl["labelled_share"] else " (out of 100)."))
     lines.append(f"- Display name: {p['display_name'] or 'none'}.")
     if p["quotes"]:
         lines.append("- Prompts for your page's quote card, word for word:")

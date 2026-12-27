@@ -100,7 +100,7 @@ Eight small tasks all at 4 give 86; thirty give 95. Levels: strong ≥ 75, solid
 
 ## 6. Level
 
-Per C1–C3 task: f = mean(D1, D2), v = mean(D5 and the task's episode scores), j = mean(D3, D4). L1: v < 1 or a weakened check accepted · L2: v ≥ 1 and f ≥ 1 · L3: f, v, j all ≥ 2 · L4: all ≥ 3 on a C2/C3 task. The profile level is the highest level whose tasks (at or above it) hold 60% of the task weight; L4 also needs 3+ C2/C3 tasks at L4. L5 needs the Captured tier, which a report built from existing logs can't reach. At least 5 small-or-larger tasks are needed for any level.
+Per C1–C3 task: f = mean(D1, D2), v = mean(D5 and the task's episode scores), j = mean(D3, D4). L1: v < 1 or a weakened check accepted · L2: v ≥ 1 and f ≥ 1 · L3: f, v, j all ≥ 2 · L4: all ≥ 3 on a C2/C3 task. The profile level is the highest level whose tasks (at or above it) hold 60% of the task weight; L4 also needs 3+ C2/C3 tasks at L4. L5 needs the Captured tier, which a report built from existing logs can't reach. At least 5 small-or-larger tasks are needed for any level in the report. With 1 to 4, the private score that is uploaded still carries the level they point to, and skill scores without enough evidence stay blank.
 
 ## 7. Archetypes
 

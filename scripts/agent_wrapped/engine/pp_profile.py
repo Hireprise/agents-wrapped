@@ -304,7 +304,7 @@ def build(sessions, tasks, label_stats, now=None):
     W = sum(t["weight"] for t in lv_tasks)
     level = {"value": None, "name": None, "basis": "fewer than 5 small-or-larger tasks seen", "note": None,
              "distribution": {}}
-    if len(lv_tasks) >= 5 and W:
+    if lv_tasks and W:
         dist = {L: round(sum(t["weight"] for t in lv_tasks if t["level"] == L) / W, 3) for L in (1, 2, 3, 4)}
         val = 1
         for L in (4, 3, 2, 1):
@@ -322,9 +322,12 @@ def build(sessions, tasks, label_stats, now=None):
             nxt = sum(t["weight"] for t in lv_tasks if t["level"] >= val + 1) / W
             basis = (f"{round(100 * nxt)}% of task weight at L{val + 1} or above, where L{val + 1} needs 60%" if val == 1
                      else f"{basis}; {round(100 * nxt)}% at L{val + 1} or above, where L{val + 1} needs 60%")
-        level.update({"value": val, "name": LEVEL_NAMES[val], "basis": basis,
-                      "note": note, "distribution": dist,
-                      "l5": "needs the Captured tier (live hook capture), which a backfilled report can't reach"})
+        if len(lv_tasks) >= 5:
+            level.update({"value": val, "name": LEVEL_NAMES[val], "basis": basis,
+                          "note": note, "distribution": dist,
+                          "l5": "needs the Captured tier (live hook capture), which a backfilled report can't reach"})
+        else:
+            level["early"] = val  # too few tasks for the report to claim, but the upload still sends it
 
     m = measures(tasks, x_score, dims["context"]["score"], dims["steering"]["score"])
     arch = archetypes(m)
