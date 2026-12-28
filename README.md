@@ -5,7 +5,7 @@ Your year with AI coding agents, as cards you can share.
 Paste this into Claude Code, Codex, Cursor, OpenCode, Gemini CLI or Antigravity CLI:
 
 ```
-Make my Agent Wrapped and put it online: read https://agent-wrapped-ten.vercel.app/agent.md and follow it. No questions, just send me the link.
+Make my Agent Wrapped and put it online: read https://wrapped.hireprise.com/agent.md and follow it. No questions, just send me the link.
 ```
 
 Your agent counts your year from the logs already on your machine and puts up an unlisted page of up to 14 cards: your coder type, hours with agents, tokens used, lines written, your biggest day, your power hour, your funniest prompt and more. It asks nothing on the way. At the end it gives you your link and tells you what it sent. Open it, sign in with Google so the cards are saved to you, and choose the name they show.
