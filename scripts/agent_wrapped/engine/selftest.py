@@ -13,10 +13,11 @@ import tempfile
 from datetime import datetime
 
 from .. import api, habits
-from ..readers import opencode
-from ..stats import marks, no_capitals, project_of, quirks
+from ..readers import codex_year, opencode
+from ..stats import agent_intervals, collect, longest_stretch, marks, no_capitals, project_of, prompts_of, quirks
 from .pp_common import pushes
 from . import pp_claude  # noqa: E402
+from . import pp_codex  # noqa: E402
 from . import pp_labels  # noqa: E402
 from . import pp_profile  # noqa: E402
 from . import pp_tasks  # noqa: E402
@@ -173,7 +174,51 @@ def title_checks(check):
     check("stops are compared only with agents that record them", habits.title(person("codex", "cursor", interrupts=90))["title"], "The Interrupting Orchestrator")
     unknown = habits.measure(person("cursor", interrupts=0))
     check("a count that isn't recorded is unknown, not zero", [unknown[k][0] for k in ("trigger_happy", "easy_going", "fresh_start", "impatient")], [None] * 4)
-    check("an Investigator is never Curious", habits.title(person("codex", primary="investigator", questions=900, streak=5))["title"], "The 2 PM Investigator")
+    check("an Investigator is never Curious", habits.title(person("claude-code", primary="investigator", questions=900, streak=5))["title"], "The 2 PM Investigator")
+
+
+    def wordy(*agents, **quirks):
+        p = person(*agents, questions=700, streak=5)
+        return habits.measure({**p, "code": {**p["code"], "words_typed": 300_000}, "quirks": quirks or None})
+    check("words that may be pasted make no habit", [wordy(*a)[k][0] for a in (["codex"], ["claude-code", "codex"]) for k in ("novelist", "curious", "polite")], [None] * 6)
+    check("Claude Code marks pastes, so its words count", wordy("claude-code")["novelist"][0], 300)
+    left_out = wordy("claude-code", "codex", own_prompts=500, own_words=10_000)
+    check("and once pastes are left out, every agent's questions do", [left_out["novelist"][0], left_out["curious"][0]], [20, 0.7])
+    alone = {**person("claude-code", streak=5), "sessions": {"longest_minutes": 900}}
+    check("an agent left alone is no marathon", [habits.title({**alone, "quirks": q})["title"] for q in (None, {"sitting_minutes": 150})], ["The Marathon Orchestrator", "The 2 PM Orchestrator"])
+    filed = person("codex", streak=5)
+    check("a chat in each folder is no plate-spinning", [habits.measure({**filed, "fun": {**filed["fun"], "projects": n}})["juggling"][0] for n in (25, 35)], [25, None])
+
+
+def codex_checks(check, folder):
+    """Prompts from Codex: what its editor adds, what another agent wrote, and what may be pasted are not the person's words."""
+    start = datetime(2026, 12, 1, 9).timestamp()
+
+    def rollout(name, *rows, **meta):
+        path = os.path.join(folder, f"rollout-{name}.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            for i, (kind, payload) in enumerate([("session_meta", {"id": name, "cwd": "/w", "originator": "codex_vscode", **meta}), *rows]):
+                fh.write(json.dumps({"type": kind, "timestamp": start + i * 60, "payload": payload}) + "\n")
+        return path
+
+    def prompt(text):
+        return "event_msg", {"type": "user_message", "message": text}
+
+    context = "# Context from my IDE setup:\n\n## Active file: shop/cart.py\n\n## Active selection of the file:\nis this a question? please\n\n## My request for Codex:\n"
+    asked = pp_codex.read_session(rollout("asked", prompt(context + "make the header smaller"), prompt("why? " + "a pasted log line, please " * 60), prompt("open https://x.dev/?tab=1"),
+                                          ("event_msg", {"type": "turn_aborted", "reason": "replaced"}), ("event_msg", {"type": "turn_aborted", "reason": "interrupted"})))
+    first = prompts_of(asked)[0]
+    check("what the editor adds is not the prompt", [first["text"], first["open_file"], first["sel"]], ["make the header smaller", True, True])
+    c = collect([asked], {})
+    check("a long prompt that may be pasted, or a link, asks and pleads nothing", [c["fun"]["questions"], c["fun"]["please"], len(prompts_of(asked))], [0, 0, 3])
+    check("a turn that another took the place of was not stopped", c["redirects"]["interrupts"], 1)
+    check("only marked pastes give words per prompt", [quirks([asked])["own_prompts"], quirks([{**asked, "tool": "claude-code"}])["own_prompts"]], [0, 3])
+    others = [rollout("review", prompt("Review the change"), source={"subagent": "review"}), rollout("spawned", prompt("Find the bug"), thread_source="subagent")]
+    read = [pp_codex.read_session(f) for f in others]
+    check("a prompt that another agent wrote is not the person's", [len(prompts_of(s)) for s in read], [0, 0])
+    check("but that agent was at work", len(agent_intervals([{**s, "events": s["events"] + [{"k": "tool", "t": start + 90}]} for s in read])), 2)
+    check("a side chat is the person's", len(prompts_of(pp_codex.read_session(rollout("side", prompt("and this?"), source="vscode", thread_source="tui_side_chat")))), 1)
+    check("nor is it in the year", len(codex_year.prompt_times([folder], start - 86400)["times"]), 4)
 
 
 def quirk_checks(check, folder):
@@ -209,6 +254,9 @@ def quirk_checks(check, folder):
         return {"events": [{"k": "human", "via": "prompt", "text": "go on", "t": start + h * 3600, "since_agent": 10} for h in hours]
                 + [{"k": "tool", "name": "Bash", "push": True, "t": start + h * 3600} for h in push or ()]}
 
+    def start_of(chat):
+        return min(ev["t"] for ev in chat["events"])
+
     evening, again = day(20, 21, 22, 23, 24.2, 24.5, push=(21, 23, 24.5)), day(10, 34)
     got = quirks([evening, again])
     check("an evening past midnight is one sitting, the next morning is not", [quirks([evening])["resumed_chats"], got["resumed_chats"]], [0, 1])
@@ -222,6 +270,9 @@ def quirk_checks(check, folder):
     places = [repo, os.path.join(repo, "web"), os.path.join(repo, ".claude", "worktrees", "a"), os.path.join(folder, "wt")]
     check("one repo is one project, worktrees and folders in it included", len({project_of(d) for d in places}), 1)
     check("folders that are gone are told apart", len({project_of(d) for d in ("/gone/a", "/gone/b", "/gone/b/.claude/worktrees/x", "/Gone/B/")}), 2)
+    left = day(9, 9.5, 10, 13)
+    left["events"] += [{"k": "tool", "name": "Bash", "t": start_of(left) + m * 60} for m in range(0, 300, 10)]
+    check("a sitting ends when the person leaves, not the agent", [longest_stretch([ev["t"] for ev in left["events"]]), quirks([left])["sitting_minutes"]], [290, 60])
     slow = day(*range(9, 19))
     for ev in slow["events"][3:]:
         ev["since_agent"] = 7200
@@ -360,6 +411,7 @@ def run() -> dict:
         title_checks(check)
         opencode_checks(check, tmp)
         quirk_checks(check, tmp)
+        codex_checks(check, tempfile.mkdtemp(dir=tmp))
         pat = pp_labels.pattern_labels([sa, sb])
         typed = [pat[ev["id"]]["type"] for ev in ha]
         results.append(f"INFO pattern labels for Task A turns: {typed}")

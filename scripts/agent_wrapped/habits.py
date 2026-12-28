@@ -11,7 +11,7 @@ import math
 
 from .allowlists import TYPES
 from .estimate import about
-from .stats import EARLY_HOURS, NIGHT_HOURS
+from .stats import EARLY_HOURS, NIGHT_HOURS, PASTES_MARKED
 
 HABITS = TYPES["habits"]
 LUNCH_HOURS = (12, 13)
@@ -73,6 +73,17 @@ def _busiest_day(p: dict) -> tuple[float | None, int]:
     return top * days / total if top and total >= 200 and days >= 10 else None, most
 
 
+def _own_words(p: dict, prompts: int) -> tuple[bool, float | None]:
+    """Whether the counts that are read from the prompts' text are the person's own, and the words in one of their prompts.
+    A build with `own_prompts` left out what may be pasted; without it, only Claude Code's prompts can be trusted."""
+    quirks = p.get("quirks") or {}
+    own = quirks.get("own_prompts")
+    if own is None:
+        mostly = _recent(p, "prompts", PASTES_MARKED) >= 0.8 * prompts
+        return mostly, _share(p["code"]["words_typed"] or None, prompts, 100) if mostly else None
+    return True, _share(quirks.get("own_words") or None, own, 100) if own * 2 >= prompts else None
+
+
 def measure(p: dict) -> dict[str, tuple]:
     """{habit: (the number that is scored, the number to show)}. The first is None when there is too little to tell."""
     hours, days, fun, code, prompts = p["clock"]["hours"], p["clock"]["weekdays"], p["fun"], p["code"], _recent(p, "prompts")
@@ -81,7 +92,14 @@ def measure(p: dict) -> dict[str, tuple]:
     # an upload's `activity` also holds the days of logs that miss part of the year
     streak = max(p["streaks"]["longest"], (p.get("activity") or {}).get("longest_streak") or 0)
     words = _share(code["words_typed"] or None, prompts, 100)
+    typed, own = _own_words(p, prompts)
+    # pasted text only ever adds words, so whoever is brief with it is brief without
+    words = words if own is None else own
     pace = None if words is None else f"{words:.0f}" if words >= 2 else f"{words:.1f}"
+    if quirks.get("sitting_minutes") is not None:
+        longest = quirks["sitting_minutes"]
+    # one chat in each folder is how some apps file their chats, not someone going back and forth between projects
+    projects = fun["projects"] if prompts >= 100 and _recent(p, "sessions") >= 2 * fun["projects"] else None
     # scored over the prompts that can tell, shown over them all: the line says "of messages", and then never says too much
     claude = _recent(p, "prompts", WAITING_RECORDED)
     curt = not fun["thanks"] and fun["please"] < 0.02 * prompts and words is not None and words <= HABITS["terse"]["typical"]
@@ -98,6 +116,9 @@ def measure(p: dict) -> dict[str, tuple]:
         share = _share(some, whole, least)
         return share, _pct(share or 0)
 
+    def in_text(count: int) -> float | None:
+        return _share(count, prompts, 100) if typed else None
+
     def starts_with(word: str) -> tuple:
         count = opener["count"] if opener.get("word") == word else None
         return _share(count, prompts, 100), count
@@ -108,27 +129,27 @@ def measure(p: dict) -> dict[str, tuple]:
         "early_bird": of(sum(hours[h] for h in EARLY_HOURS), sum(hours), 200),
         "lunch_break": of(sum(hours[h] for h in LUNCH_HOURS), sum(hours), 200),
         "weekend": of(days[5] + days[6], sum(hours), 200),
-        "polite": (_share(polite, prompts, 100), polite),
+        "polite": (in_text(polite), polite),
         "ruthless": (prompts if prompts >= 500 and curt else None, prompts),
-        "shouty": (_share(fun["shouts"], prompts, 100), fun["shouts"]),
+        "shouty": (in_text(fun["shouts"]), fun["shouts"]),
         "impatient": (_share(quirks.get("waiting"), claude, 100) if claude * 2 >= prompts else None, _pct((quirks.get("waiting") or 0) / max(prompts, 1))),
         "trigger_happy": (_share(stops, _recent(p, "prompts", STOPS_RECORDED), 100), stops),
         "marathon": (longest if prompts >= 100 else None, _length(longest or 0)),
-        "curious": (_share(fun["questions"], prompts, 100), fun["questions"]),
+        "curious": (in_text(fun["questions"]), fun["questions"]),
         "terse": (words if quirks else None, pace),
-        "novelist": (words, pace),
+        "novelist": (own, pace),
         "fresh_start": (_share(fun["clears"], _recent(p, "sessions", CLEARS_RECORDED), 20), fun["clears"]),
         "unbroken": (streak or None, streak),
-        "juggling": (fun["projects"] if prompts >= 100 else None, fun["projects"]),
+        "juggling": (projects, fun["projects"]),
         "binge": _busiest_day(p),
         "round_the_clock": (regular if sum(hours) >= 200 else None, regular),
-        "hard_to_please": (_share(refused + corrected, prompts, 100), refused + corrected),
+        "hard_to_please": (in_text(refused + corrected), refused + corrected),
         "easy_going": (stopped, _pct(1 - min(stopped or 0, 1))),
         "tidy": (_share(code["lines_removed"], code["lines_added"], 1000), code["lines_removed"]),
         "lets_go": starts_with("lets"),
         "fix_it": starts_with("fix"),
         "lowercase": of(quirks.get("lowercase"), prompts, 100),
-        "dot_dot_dot": of(quirks.get("trailing_dots"), prompts, 100),
+        "dot_dot_dot": of(quirks.get("trailing_dots") if typed else None, prompts, 100),
         "channel_surfing": of(quirks.get("chat_switches"), prompts, 100),
         "tab_hoarding": of(quirks.get("resumed_chats"), _recent(p, "sessions"), 20),
         "quick_draw": (reply if quirks.get("replies", 0) >= 50 else None, reply),
@@ -143,6 +164,8 @@ def _over_the_year(p: dict) -> dict[str, str | None]:
     e = p.get("estimates")
     if not e:
         return {}
+    # the year only has the longest session, which counts the agent's work while nobody was there
+    sitting = (p.get("quirks") or {}).get("sitting_minutes") is not None
     counts, f, plus = p["totals"] or p, e["fun"], p["activity"]["at_least"]
 
     def logged(n: int, counted: int) -> str:
@@ -167,7 +190,7 @@ def _over_the_year(p: dict) -> dict[str, str | None]:
         "fresh_start": guessed(f["clears"], was["clears"]),
         "trigger_happy": guessed(e["redirects"]["interrupts"], turned["interrupts"], extra),
         "ruthless": None if f["thanks"] else f"{e['prompts']:,}{'+' if plus else ''}",
-        "marathon": _length(counts["sessions"]["longest_minutes"]),
+        **({} if sitting else {"marathon": _length(counts["sessions"]["longest_minutes"])}),
         "hard_to_please": f"{'~' if any(more for _, more in back) else ''}{sum(n for n, _ in back):,}",
         "tidy": guessed(e["lines_removed"], counts["code"]["lines_removed"]),
         **{key: logged(first["count"], same) if first.get("word") == word else None for key, word in (("lets_go", "lets"), ("fix_it", "fix"))},

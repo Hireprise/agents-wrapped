@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 
 from .allowlists import (ALLOW, NOT_PROGRAMMING, command_of, language_of, model_slug, opener, own_text, tool_kind,
                          word_count, words_in)
-from .engine.pp_common import PARALLEL_TOOLS, SHELL_TOOLS, runs
+from .engine.pp_common import LINK_RX, PARALLEL_TOOLS, SHELL_TOOLS, runs
 from .engine.pp_edits import is_edit
 from .manners import PLEASE_RX, THANKS_RX
 
@@ -20,6 +20,12 @@ ONE_MORE_RX = re.compile(r"\W*(?:and )?(?:also|one more|one last|another thing|l
 ACTIVE_GAP_S = 30 * 60
 # A chat left for this long, and over midnight, is one that was picked up again on another day.
 RESUMED_GAP_S = 4 * 3600
+# Someone who hasn't written for this long isn't sitting there, though their agent may be hard at work.
+SITTING_GAP_S = 3600
+# The agents whose logs mark what was pasted. In any other's, a prompt this long may be a log or a brief from elsewhere: it is
+# the length from which Codex folds a paste away in its own prompt box.
+PASTES_MARKED = {"claude-code"}
+MAY_BE_PASTED = 1000
 
 
 def local_day(t: float) -> date:
@@ -28,6 +34,11 @@ def local_day(t: float) -> date:
 
 def prompts_of(session: dict) -> list[dict]:
     return [ev for ev in session["events"] if ev.get("k") == "human" and ev.get("via") in PROMPT_VIAS]
+
+
+def own_prompts(session: dict) -> list[dict]:
+    """The prompts whose text is the person's own, as far as the log can tell."""
+    return [ev for ev in prompts_of(session) if session.get("tool") in PASTES_MARKED or len(own_text(ev.get("text"))) <= MAY_BE_PASTED]
 
 
 def project_of(cwd: str) -> str:
@@ -91,6 +102,13 @@ def longest_stretch(times: list[float]) -> float:
     return max((b - a for a, b in runs(times, ACTIVE_GAP_S)), default=0) / 60
 
 
+def longest_sitting(session: dict) -> float:
+    """The longest stretch of work in a session, in minutes, that the person was there for."""
+    asked = [ev["t"] for ev in prompts_of(session) if ev.get("t")]
+    worked = runs([ev["t"] for ev in session["events"] if ev.get("t") and not ev.get("sub")], ACTIVE_GAP_S)
+    return max((b - a for start, end in worked for a, b in runs([t for t in asked if start <= t <= end], SITTING_GAP_S)), default=0) / 60
+
+
 def union_minutes(intervals: list[tuple[float, float]]) -> int:
     """Time with at least one agent at work: overlapping sessions and subagents count once."""
     total, end = 0.0, None
@@ -114,7 +132,7 @@ def marks(text: str | None) -> tuple[list[str], str | None, int]:
     and how many words it has."""
     own = own_text(text)
     found = [("please", PLEASE_RX.search(own)), ("thanks", THANKS_RX.search(own)), ("it_works", IT_WORKS_RX.search(own)),
-             ("questions", any(mark in own for mark in "?\uff1f\u061f")), ("shouts", is_shout(own))]
+             ("questions", any(mark in LINK_RX.sub(" ", own) for mark in "?\uff1f\u061f")), ("shouts", is_shout(own))]
     return [name for name, hit in found if hit], opener(text), words_in(own)
 
 
@@ -136,7 +154,8 @@ def quirks(sessions: list[dict]) -> dict | None:
     without them, and must not fail on them."""
     try:
         asked = sorted(((ev["t"], n, ev) for n, s in enumerate(sessions) for ev in prompts_of(s) if ev.get("t")), key=lambda x: x[:2])
-        own = [own_text(ev.get("text")) for _, _, ev in asked if ev.get("via") in ("prompt", "queued")]
+        own = [own_text(ev.get("text")) for s in sessions for ev in own_prompts(s) if ev.get("t") and ev.get("via") in ("prompt", "queued")]
+        marked = [ev for s in sessions if s.get("tool") in PASTES_MARKED for ev in prompts_of(s)]
         # a message that waited, or slipped in mid-task, answers nothing the agent had just said
         waited = sum(1 for _, _, ev in asked if ev["via"] == "queued" or ev.get("waited"))
         replies = [ev["since_agent"] for _, _, ev in asked if ev["via"] == "prompt" and not ev.get("waited") and (ev.get("since_agent") or 0) > 0]
@@ -147,17 +166,20 @@ def quirks(sessions: list[dict]) -> dict | None:
                 "chat_switches": sum(1 for a, b in zip(asked, asked[1:]) if a[1] != b[1]), "resumed_chats": sum(map(picked_up_again, sessions)),
                 "one_more": sum(1 for t in own if ONE_MORE_RX.match(t)), "replies": len(replies),
                 "reply_seconds": round(half) if half is not None and half <= ACTIVE_GAP_S else None,
-                "pushes": len(pushed), "late_pushes": sum(1 for h in pushed if h in NIGHT_HOURS)}
+                "pushes": len(pushed), "late_pushes": sum(1 for h in pushed if h in NIGHT_HOURS),
+                "own_prompts": len(marked), "own_words": sum(word_count(ev.get("text")) for ev in marked),
+                "sitting_minutes": int(max(map(longest_sitting, sessions), default=0))}
     except (ArithmeticError, AttributeError, LookupError, OSError, TypeError, ValueError):
         return None
 
 
 def agent_intervals(sessions: list[dict]) -> list[tuple[float, float]]:
-    """When each agent was at work: the stretches of every session with a prompt, and every subagent's run."""
+    """When each agent was at work: the stretches of every session with a prompt, the person's or another agent's, and every
+    subagent's run."""
     out = []
     for s in sessions:
         ts = [ev["t"] for ev in s["events"] if ev.get("t") and not ev.get("sub")]
-        if prompts_of(s) and ts:
+        if ts and (prompts_of(s) or s.get("by_agent")):
             out += runs(ts)
         out += s.get("subagent_spans") or []
     return out
@@ -388,13 +410,14 @@ def collect(sessions: list[dict], labels: dict) -> dict:
     texts = [ev.get("text") or "" for ev in prompts if ev.get("via") in ("prompt", "queued")]
     owns = [own_text(t) for t in texts]
     marked = [marks(t) for t in texts]
-    said = Counter(name for names, _, _ in marked for name in names)
+    own = [ev for s in sessions for ev in own_prompts(s)]
+    said = Counter(name for ev in own if ev.get("via") in ("prompt", "queued") for name in marks(ev.get("text"))[0])
     openers = Counter(w for _, w, _ in marked if w)
     top_opener = openers.most_common(1)[0] if openers else None
     shortest = min((o for o in owns if o), key=len, default=None)
     word_counts = [word_count(t) for t in texts if own_text(t)]
 
-    corrections = sum(1 for ev in prompts if (labels.get(ev.get("id")) or {}).get("type") == "correct")
+    corrections = sum(1 for ev in own if (labels.get(ev.get("id")) or {}).get("type") == "correct")
     return {
         "models": top(models, 7, "model", "replies"),
         "tokens": {k: (v if any(tok.values()) else None) for k, v in tok.items()},
