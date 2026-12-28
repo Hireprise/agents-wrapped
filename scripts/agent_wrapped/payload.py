@@ -162,7 +162,8 @@ TOTALS_KEYS = ["from", "to", "at_least", "prompts", "active_days", "models", "to
                "redirects", "fun"]
 ESTIMATE_KEYS = ["from", "to", "counted", "prompts", "saved_prompts", "active_minutes", "subagents", "lines_added", "lines_removed",
                  "files_touched", "words_typed", "output_tokens", "tokens", "redirects", "fun"]
-QUIRK_KEYS = ["waiting", "lowercase", "trailing_dots", "chat_switches", "resumed_chats", "one_more", "replies", "reply_seconds", "pushes", "late_pushes"]
+QUIRK_KEYS = ["waiting", "lowercase", "trailing_dots", "chat_switches", "resumed_chats", "one_more", "replies", "reply_seconds", "pushes", "late_pushes",
+              "own_prompts", "own_words", "sitting_minutes"]
 ACTIVITY_KEYS = ["from", "to", "prompts", "active_days", "daily", "longest_streak", "months", "busiest_day", "first_prompt", "at_least"]
 
 
@@ -250,7 +251,7 @@ def _fluency(f) -> bool:
 
 def from_older_build(p: dict) -> bool:
     """A payload.json that an earlier version of this skill left behind: it lacks fields the server now gets."""
-    return isinstance(p, dict) and (not {"totals", "activity", "estimates", "quirks"} <= set(p) or "daily" not in (p["activity"] or {"daily": None})
+    return isinstance(p, dict) and (not {"totals", "activity", "estimates", "quirks"} <= set(p) or "daily" not in (p["activity"] or {"daily": None}) or "own_prompts" not in (p["quirks"] or {"own_prompts": None})
                                     or any(not {"conversations", "usage"} <= set(a) for a in p.get("agents") or []))
 
 
@@ -495,7 +496,8 @@ def preview(p: dict) -> str:
         pace = f", half of your {_n(q['replies'])} replies within {q['reply_seconds']} seconds" if q["reply_seconds"] is not None else ""
         lines.append(f"- How you prompt, for the word in your title: {_n(q['waiting'])} messages sent while the agent was still working, {_n(q['lowercase'])} without a "
                      f"capital letter, {_n(q['trailing_dots'])} ending in dots, {_n(q['one_more'])} starting with \"also\" or \"one more\", {_n(q['chat_switches'])} sent to another chat "
-                     f"than the last, {_n(q['resumed_chats'])} chats picked up again on another day{pace}, and {_n(q['pushes'])} git pushes, {_n(q['late_pushes'])} of them late at night.")
+                     f"than the last, {_n(q['resumed_chats'])} chats picked up again on another day{pace}, {_n(q['pushes'])} git pushes, {_n(q['late_pushes'])} of them late at night, "
+                     f"{_n(q['own_words'])} words in the {_n(q['own_prompts'])} prompts whose pastes can be told apart, and a longest sitting of {_n(q['sitting_minutes'])} minutes.")
     if p["checks"]["checked_share"] is not None:
         lines.append(f"- Checking: you tested, built or reviewed after {round(100 * p['checks']['checked_share'])}% of the AI's edit batches.")
     if p["fluency"]:

@@ -16,6 +16,10 @@ from .pp_common import (INSTRUCTION_FILE_RX, MALFORMED, classify_command, clip, 
 from .pp_edits import find_patch, note_shell_writes, without_patches
 
 INJECTED = ("<user_instructions>", "<environment_context>", "# AGENTS.md instructions", "<turn_aborted>")
+# Codex puts what the editor shows (open files, the selected code) in front of the prompt, under this heading for the prompt itself.
+REQUEST_HEADING = "## My request for Codex:"
+# Threads that Codex starts itself: their prompts are written by an agent.
+OWN_THREADS = ("subagent", "guardian_review", "memory_consolidation")
 REJECT_RX = re.compile(r"rejected by user|denied by user|user denied|aborted by user", re.I)
 PATCH_FILE_RX = re.compile(r"^\*\*\* (Add|Update|Delete) File: (.+)$", re.M)
 # In code mode the model writes JavaScript that calls the tools, so its shell commands are strings inside a script.
@@ -105,6 +109,18 @@ def user_text(r: dict) -> str | None:
     if item and item.get("type") == "UserMessage":
         return "\n".join(str(c.get("text") or "") for c in item.get("content") or [] if isinstance(c, dict))
     return None
+
+
+def split_context(text: str) -> tuple[str, str]:
+    """(what the editor added, what the person wrote)."""
+    context, heading, request = text.rpartition(REQUEST_HEADING)
+    return (context, request.strip()) if heading else ("", text.strip())
+
+
+def by_agent(meta: dict) -> bool:
+    """Whether another agent started this thread, and wrote its prompts."""
+    source = meta.get("source")
+    return isinstance(source, dict) and bool({"subagent", "internal"} & set(source)) or meta.get("thread_source") in OWN_THREADS
 
 
 def find_root(arg: str | None = None) -> list[str]:
@@ -254,6 +270,7 @@ def read_session(path: str, cutoff: float | None = None, end: float | None = Non
                "integrity": {"out_of_order": 0, "no_request_id": 0, "missing_parent": 0}, "cut": False}
     if session["script"]:
         return session
+    session["by_agent"] = by_agent(meta)
     instr, standing = instruction_file(cwd)
     session["instruction_file"] = instr
     session["standing_checks"] = standing or standing_check_files(None, "codex")
@@ -292,8 +309,10 @@ def read_session(path: str, cutoff: float | None = None, end: float | None = Non
         if text is not None:
             if text.lstrip().startswith(INJECTED) or not text.strip():
                 continue
-            events.append({"k": "human", "t": t, "id": f"{sid[:8]}{zlib.crc32(path.encode()) & 0xffff:04x}-{row_no:05d}", "via": "prompt", "text": text.strip(),
-                           "sel": False, "open_file": False, "img": len(p.get("images") or []), "att_file": False,
+            context, text = split_context(text)
+            events.append({"k": "human", "t": t, "id": f"{sid[:8]}{zlib.crc32(path.encode()) & 0xffff:04x}-{row_no:05d}",
+                           "via": "agent" if session["by_agent"] else "prompt", "text": text,
+                           "sel": "## Active selection" in context, "open_file": "## Active file:" in context, "img": len(p.get("images") or []), "att_file": False,
                            "cmd": None, "mode": policy, "prev_agent": clip(last_agent[-600:], 600),
                            "since_agent": (t - last_agent_t) if (t and last_agent_t) else None})
             continue
@@ -347,7 +366,9 @@ def read_session(path: str, cutoff: float | None = None, end: float | None = Non
             _note_applied(ev, done[1])
             continue
         if typ == "event_msg" and pt == "turn_aborted":
-            events.append({"k": "interrupt", "t": t})
+            # a turn also ends early when a new prompt takes its place, or the budget runs out: nobody pressed stop
+            if p.get("reason") in (None, "interrupted"):
+                events.append({"k": "interrupt", "t": t})
             continue
         if typ == "response_item" and pt in ("function_call", "custom_tool_call", "local_shell_call"):
             name = p.get("name") or ("local_shell" if pt == "local_shell_call" else "")
